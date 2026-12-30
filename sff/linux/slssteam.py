@@ -400,19 +400,27 @@ def patch_slssteam_config(steam_type: str, print_fn=print) -> bool:
     config_path = config_dir / "config.yaml"
     marker = config_dir / ".headcrabd"
 
-    if marker.exists():
-        return False  # already patched by headcrab or us
     if not config_path.exists():
         return False
 
     try:
         import re
         text = config_path.read_text(encoding="utf-8")
+        # Always keep SLSsteam's launch notification off, even for configs
+        # already marked by headcrab/older SteaMidra builds (the marker used
+        # to make us skip this and leave NotifyInit: yes in place).
+        if re.search(r"^\s*NotifyInit:\s*(?:yes|true)\b", text, re.MULTILINE | re.IGNORECASE):
+            from sff.linux.yaml_config import update_yaml_boolean_value
+            if update_yaml_boolean_value(config_path, "NotifyInit", False):
+                print_fn(Fore.GREEN + "Disabled SLSsteam launch notification (NotifyInit: no)." + Style.RESET_ALL)
+                text = config_path.read_text(encoding="utf-8")
+        if marker.exists():
+            return False  # already patched by headcrab or us
         patches = {
             r"^SafeMode:.*":              "SafeMode: no",
             r"^WarnHashMissmatch:.*":      "WarnHashMissmatch: no",
-            r"^NotifyInit:.*":            "NotifyInit: yes",
-            r"^Notifications:.*":         "Notifications: yes",
+            r"^NotifyInit:.*":            "NotifyInit: no",
+            r"^Notifications:.*":         "Notifications: no",
             r"^DisableUpdates:.*":        "DisableUpdates: yes",
             r"^DisableCloud:.*":          "DisableCloud: no",
             r"^DisableFamilyShareLock:.*": "DisableFamilyShareLock: yes",
@@ -425,7 +433,7 @@ def patch_slssteam_config(steam_type: str, print_fn=print) -> bool:
         if patched is not None:
             text = patched
         marker.write_text("patched by SteaMidra\n", encoding="utf-8")
-        print_fn(Fore.GREEN + "SLSsteam config.yaml patched (SafeMode, WarnHashMissmatch, Notifications, DisableUpdates, DisableCloud, DisableFamilyShareLock, missing fields filled)." + Style.RESET_ALL)
+        print_fn(Fore.GREEN + "SLSsteam config.yaml patched (SafeMode, WarnHashMissmatch, NotifyInit off, DisableUpdates, DisableCloud, DisableFamilyShareLock, missing fields filled)." + Style.RESET_ALL)
         return True
     except Exception as e:
         print_fn(Fore.YELLOW + f"Could not patch SLSsteam config.yaml: {e}" + Style.RESET_ALL)
