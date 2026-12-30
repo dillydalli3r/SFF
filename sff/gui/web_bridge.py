@@ -518,6 +518,21 @@ class WebBridge(QObject):
         self._ui = ui
         self._steam_path = Path(steam_path) if steam_path else None
         self._active_library = None
+        if self._steam_path:
+            try:
+                from sff.core.storage.vdf import pick_steam_library
+                self._active_library = str(pick_steam_library(self._steam_path))
+            except Exception:
+                self._active_library = None
+        try:
+            if sys.platform.startswith("linux") and getattr(self._ui, "sls_man", None) is None:
+                from sff.app_injector.sls import SLSManager
+                self._ui.sls_man = SLSManager(
+                    self._steam_path,
+                    getattr(self._ui, "provider", None),
+                )
+        except Exception as _sls_init_err:
+            logger.debug("SLSManager lazy init failed: %s", _sls_init_err)
         self._api_key = None
         self._store_client = None
         self._hubcap_unavailable = self._is_hubcap_disabled()
@@ -875,9 +890,8 @@ class WebBridge(QObject):
             from sff.zip import read_lua_from_zip
 
             steam_path = self._steam_path
-            dest = _Path(self._active_library) if self._active_library else steam_path
             lua_file = _Path(lua_path) if lua_path else None
-            if not steam_path or not dest:
+            if not steam_path:
                 self.download_progress.emit(json.dumps({
                     "app_id": app_id, "status": "Error: No Steam path/library selected", "progress": 0
                 }))
@@ -913,6 +927,26 @@ class WebBridge(QObject):
                     "app_id": app_id, "status": "Error: Failed to parse Lua", "progress": 0
                 }))
                 return False
+            try:
+                saved_dir = _Path.cwd() / "saved_lua"
+                saved_dir.mkdir(parents=True, exist_ok=True)
+                (saved_dir / f"{app_id}.lua").write_text(lua_text, encoding="utf-8")
+                lua_install_file = saved_dir / f"{app_id}.lua"
+            except Exception:
+                pass
+            try:
+                from sff.network.http_utils import get_game_name as _get_game_name
+                _game_name = str(_get_game_name(str(parsed.app_id)) or "")
+            except Exception:
+                _game_name = ""
+            self_game_name = _game_name
+            from sff.core.storage.vdf import pick_steam_library as _pick_lib
+            dest = _pick_lib(
+                steam_path,
+                app_id=str(parsed.app_id),
+                game_name=self_game_name,
+                active_library=self._active_library,
+            )
             _auto_update_was_registered = self._auto_update_was_registered(app_id)
 
             # Copy manifests from manifest_folder if provided
@@ -948,13 +982,30 @@ class WebBridge(QObject):
             if hasattr(self._ui, "app_list_man") and self._ui.app_list_man:
                 self._ui.app_list_man.add_ids(parsed)
             elif sys.platform == "linux":
-                if hasattr(self._ui, "sls_man") and self._ui.sls_man:
-                    self._ui.sls_man.add_ids(parsed)
+                try:
+                    from sff.linux.slssteam import (
+                        ensure_slssteam_registration,
+                        detect_steam_type,
+                        patch_slssteam_config,
+                    )
+                    if not ensure_slssteam_registration(steam_path, parsed, ui=self._ui):
+                        self.download_progress.emit(json.dumps({
+                            "app_id": app_id,
+                            "status": "Error: SLSsteam config missing or registration failed",
+                            "progress": 0,
+                        }))
+                        return False
                     try:
-                        from sff.linux.slssteam import detect_steam_type, patch_slssteam_config
                         patch_slssteam_config(detect_steam_type(), lambda _: None)
                     except Exception:
                         pass
+                except Exception as _sls_err:
+                    self.download_progress.emit(json.dumps({
+                        "app_id": app_id,
+                        "status": f"Error: SLSsteam registration failed: {_sls_err}",
+                        "progress": 0,
+                    }))
+                    return False
 
             self.download_progress.emit(json.dumps({
                 "app_id": app_id, "status": "Writing ACF", "progress": 70
@@ -2166,6 +2217,11 @@ class WebBridge(QObject):
 
         existing = getattr(self, "_bulk_import_queue", None)
         if existing is not None:
+            try:
+                existing._active_library = Path(self._active_library) if self._active_library else None
+                existing._steam_path = self._steam_path
+            except Exception:
+                pass
             return existing
         queue = BulkImportQueue(
             ui=self._ui,

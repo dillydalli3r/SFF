@@ -1747,6 +1747,19 @@ def _bridge_linux_setup_now(bridge):
                     log_lines.append(f"Migrated {migrated} existing game(s) to SLSsteam config.")
             except Exception as _mig_err:
                 pass
+            # Re-initialize SLSManager and the default target library now that
+            # SLSsteam's config.yaml exists (it may not have existed at startup).
+            try:
+                from sff.app_injector.sls import SLSManager
+                from sff.core.storage.vdf import pick_steam_library
+                if getattr(bridge._ui, "sls_man", None) is None:
+                    bridge._ui.sls_man = SLSManager(
+                        steam_path,
+                        getattr(bridge._ui, "provider", None),
+                    )
+                bridge._active_library = str(pick_steam_library(steam_path))
+            except Exception as _sls_init_err:
+                log_lines.append(f"SLSsteam manager init warning: {_sls_init_err}")
             bridge.download_progress.emit(json.dumps({"status": "Ensuring .NET 9 runtime...", "progress": 85}))
             ensure_dotnet_9(print_fn=log_lines.append)
             return (True, "\n".join(str(x) for x in log_lines) or "Linux setup completed.")
@@ -1805,10 +1818,12 @@ def _bridge_get_webui_translations(bridge, lang):
 
 def _bridge_get_steam_libraries(bridge):
     """Returns JSON array of Steam library paths."""
-    from sff.core.storage.vdf import get_steam_libs
+    from sff.core.storage.vdf import get_steam_libs, pick_steam_library
     if not bridge._steam_path:
         return "[]"
     try:
+        if not getattr(bridge, "_active_library", None):
+            bridge._active_library = str(pick_steam_library(bridge._steam_path))
         libs = get_steam_libs(bridge._steam_path)
         return json.dumps([str(p) for p in libs])
     except Exception:
@@ -1817,6 +1832,12 @@ def _bridge_get_steam_libraries(bridge):
 def _bridge_set_active_library(bridge, path):
     """Sets the library path for the next download."""
     bridge._active_library = path
+    try:
+        queue = getattr(bridge, "_bulk_import_queue", None)
+        if queue is not None:
+            queue._active_library = path
+    except Exception:
+        pass
 
 def _bridge_browse_ddmod_download_folder(bridge):
     """Open a folder picker for DDMod's direct-download destination."""

@@ -1089,7 +1089,18 @@ def _native_install_pinned(bridge, app_id, lua_path, manifest_override, skip_aut
     from sff.lua.writer import ACFWriter, ConfigVDFWriter
 
     steam_path = bridge._steam_path
-    lib_override = Path(bridge._active_library) if bridge._active_library else steam_path
+    try:
+        from sff.network.http_utils import get_game_name as _get_game_name
+        _gn = str(_get_game_name(str(app_id)) or "")
+    except Exception:
+        _gn = ""
+    from sff.core.storage.vdf import pick_steam_library as _pick_lib
+    lib_override = _pick_lib(
+        steam_path,
+        app_id=app_id,
+        game_name=_gn,
+        active_library=bridge._active_library,
+    )
 
     bridge.download_progress.emit(json.dumps({
         "app_id": app_id, "status": "Pinning manifests in Lua", "progress": 30
@@ -1126,6 +1137,12 @@ def _native_install_pinned(bridge, app_id, lua_path, manifest_override, skip_aut
 
     config_writer = ConfigVDFWriter(steam_path)
     config_writer.add_decryption_keys_to_config(parsed)
+    if sys.platform == "linux":
+        try:
+            from sff.linux.slssteam import ensure_slssteam_registration
+            ensure_slssteam_registration(steam_path, parsed, ui=bridge._ui)
+        except Exception:
+            pass
 
     bridge.download_progress.emit(json.dumps({
         "app_id": app_id, "status": "Writing ACF", "progress": 70
@@ -1456,22 +1473,14 @@ def _bridge_download_game_ddmod(bridge, app_id, source, lua_path, manifest_folde
             sys.stderr = log_stream
 
             steam_path = bridge._steam_path
-            dest = _Path(bridge._active_library) if bridge._active_library else steam_path
+            from sff.core.storage.vdf import pick_steam_library as _pick_lib
+            dest = _pick_lib(
+                steam_path,
+                app_id=app_id,
+                active_library=bridge._active_library,
+            )
             if dest is None:
                 return (False, "No Steam library selected. Please select a download location.")
-            # If user didn't pick a library, auto-resolve to the one where
-            # an existing ACF lives. If they DID pick one, respect it.
-            if not bridge._active_library:
-                try:
-                    from sff.core.storage.vdf import get_steam_libs
-                    libs = get_steam_libs(steam_path) if steam_path else []
-                    for lib in libs:
-                        acf = lib / "steamapps" / f"appmanifest_{app_id}.acf"
-                        if acf.is_file():
-                            dest = lib
-                            break
-                except Exception:
-                    pass
 
             # Download the source lua into per-user saved_lua/, not
             # <steam>/config/. The final copy step below moves the
@@ -1526,6 +1535,18 @@ def _bridge_download_game_ddmod(bridge, app_id, source, lua_path, manifest_folde
             parsed = parse_lua_contents(lua_text, lua_file)
             if not parsed or not parsed.depots:
                 return (False, "Failed to parse Lua — no depot info found")
+            try:
+                from sff.network.http_utils import get_game_name as _get_game_name
+                _gn = str(_get_game_name(str(parsed.app_id or app_id)) or "")
+            except Exception:
+                _gn = ""
+            try:
+                from sff.core.storage.vdf import pick_steam_library as _pick_lib
+                _picked = _pick_lib(steam_path, app_id=str(parsed.app_id or app_id), game_name=_gn, active_library=bridge._active_library)
+                if _picked is not None:
+                    dest = _picked
+            except Exception:
+                pass
             _auto_update_was_registered = _bridge_auto_update_was_registered(bridge, app_id)
 
             # ── Steam registration (LumaCore on Windows / SLSSteam on Linux) ──
@@ -1590,10 +1611,11 @@ def _bridge_download_game_ddmod(bridge, app_id, source, lua_path, manifest_folde
             elif sys.platform == "linux":
                 # SLSSteam consumes ~/.config/SLSsteam/config.yaml.
                 try:
-                    if hasattr(bridge._ui, 'sls_man') and bridge._ui.sls_man:
-                        bridge._ui.sls_man.add_ids(parsed)
+                    from sff.linux.slssteam import ensure_slssteam_registration
+                    if not ensure_slssteam_registration(steam_path, parsed, ui=bridge._ui):
+                        logger.warning("SLSsteam registration failed for App %s", app_id)
                 except Exception as _sle:
-                    logger.warning("sls_man.add_ids failed (non-fatal): %s", _sle)
+                    logger.warning("SLSsteam registration failed (non-fatal): %s", _sle)
 
                 # Ensure PlayNotOwnedGames is enabled so SLSsteam grants
                 # ownership and Steam shows "Play" instead of "Purchase".
@@ -1719,6 +1741,11 @@ def _bridge_download_game_ddmod(bridge, app_id, source, lua_path, manifest_folde
                 _clean_installdir = _clean_installdir.replace(_bad, " ")
             _clean_installdir = " ".join(_clean_installdir.split()).rstrip(" .")
             installdir = _clean_installdir or f"App_{parsed.app_id or app_id}"
+            try:
+                from sff.core.storage.vdf import resolve_existing_installdir as _resolve_installdir
+                installdir = _resolve_installdir(dest, str(parsed.app_id or app_id), installdir or game_name)
+            except Exception:
+                pass
 
             # Pin info: tell the user if the Lua has setManifestid pins
             if source in ("hubcap", "ryuu"):
@@ -1971,9 +1998,8 @@ def _bridge_import_local_lua(bridge, app_id, lua_path, manifest_folder=''):
             from sff.core.storage.vdf import ensure_library_has_app
 
             steam_path = bridge._steam_path
-            dest = _Path(bridge._active_library) if bridge._active_library else steam_path
             lua_file = _Path(lua_path) if lua_path else None
-            if not steam_path or not dest:
+            if not steam_path:
                 return (False, "No Steam path/library selected.")
             if not lua_file or not lua_file.exists():
                 return (False, f"Lua file not found: {lua_path}")
@@ -1990,9 +2016,30 @@ def _bridge_import_local_lua(bridge, app_id, lua_path, manifest_folder=''):
                 lua_install_file.write_text(lua_text, encoding="utf-8")
             else:
                 lua_text = lua_file.read_text(encoding="utf-8", errors="replace")
+                try:
+                    saved_dir = _Path.cwd() / "saved_lua"
+                    saved_dir.mkdir(parents=True, exist_ok=True)
+                    backup_file = saved_dir / f"{app_id}.lua"
+                    backup_file.write_text(lua_text, encoding="utf-8")
+                except Exception:
+                    pass
             parsed = parse_lua_contents(lua_text, lua_file)
             if not parsed:
                 return (False, "Failed to parse Lua")
+            try:
+                from sff.network.http_utils import get_game_name as _get_game_name
+                _game_name = str(_get_game_name(str(parsed.app_id)) or "")
+            except Exception:
+                _game_name = ""
+            from sff.core.storage.vdf import pick_steam_library as _pick_lib
+            dest = _pick_lib(
+                steam_path,
+                app_id=str(parsed.app_id),
+                game_name=_game_name,
+                active_library=bridge._active_library,
+            )
+            if dest is None:
+                return (False, "No Steam library selected.")
             _auto_update_was_registered = _bridge_auto_update_was_registered(bridge, app_id)
 
             if manifest_folder:
@@ -2011,13 +2058,20 @@ def _bridge_import_local_lua(bridge, app_id, lua_path, manifest_folder=''):
             if hasattr(bridge._ui, "app_list_man") and bridge._ui.app_list_man:
                 bridge._ui.app_list_man.add_ids(parsed)
             elif sys.platform == "linux":
-                if hasattr(bridge._ui, "sls_man") and bridge._ui.sls_man:
-                    bridge._ui.sls_man.add_ids(parsed)
+                try:
+                    from sff.linux.slssteam import (
+                        ensure_slssteam_registration,
+                        detect_steam_type,
+                        patch_slssteam_config,
+                    )
+                    if not ensure_slssteam_registration(steam_path, parsed, ui=bridge._ui):
+                        return (False, "SLSsteam config missing or registration failed")
                     try:
-                        from sff.linux.slssteam import detect_steam_type, patch_slssteam_config
                         patch_slssteam_config(detect_steam_type(), lambda _: None)
                     except Exception:
                         pass
+                except Exception as _sls_err:
+                    return (False, f"SLSsteam registration failed: {_sls_err}")
             acf = ACFWriter(dest)
             acf.write_acf(parsed)
             if hasattr(acf, "patch_workshop_acf"):

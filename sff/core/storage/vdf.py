@@ -16,6 +16,8 @@
 # You should have received a copy of the GNU General Public License
 # along with SteaMidra.  If not, see <https://www.gnu.org/licenses/>.
 
+import re
+import shutil
 from collections import OrderedDict
 from pathlib import Path
 from types import TracebackType
@@ -133,6 +135,196 @@ def _find_library_key(folders, library_path) -> str | None:
         if _same_resolved_path(library.get("path", ""), library_path):
             return str(key)
     return None
+
+
+def _norm_game_folder_name(name: str) -> str:
+    return re.sub(r'[^a-z0-9]', '', str(name or '').lower())
+
+
+def pick_steam_library(steam_path, app_id=None, game_name=None, active_library=None):
+    """Choose the Steam library folder a game belongs in.
+
+    Order:
+      1. A library whose steamapps/common already contains the game folder.
+      2. A library that already has appmanifest_<app_id>.acf.
+      3. The explicitly selected active library.
+      4. The library with the most installed apps (tie-break: free space).
+    """
+    steam_path = Path(steam_path) if steam_path else None
+    libs = []
+    if steam_path:
+        try:
+            libs = [Path(p) for p in get_steam_libs(steam_path)]
+        except Exception:
+            libs = []
+    active = None
+    if active_library:
+        try:
+            active = Path(active_library)
+        except Exception:
+            active = None
+
+    names = set()
+    if game_name:
+        raw = str(game_name).strip()
+        if raw:
+            names.add(raw.lower())
+        safe = re.sub(r'[<>:"/\\|?*]', '_', str(game_name)).strip()
+        if safe:
+            names.add(safe.lower())
+        norm = _norm_game_folder_name(game_name)
+        if norm:
+            names.add(norm)
+    if not game_name and app_id:
+        try:
+            from sff.network.http_utils import get_game_name
+            fetched = get_game_name(str(app_id))
+            if fetched:
+                raw = str(fetched).strip()
+                if raw:
+                    names.add(raw.lower())
+                safe = re.sub(r'[<>:"/\\|?*]', '_', str(fetched)).strip()
+                if safe:
+                    names.add(safe.lower())
+                norm = _norm_game_folder_name(fetched)
+                if norm:
+                    names.add(norm)
+        except Exception:
+            pass
+
+    # 1) existing install folder (ignore empty leftover folders)
+    if names:
+        norm_names = {_norm_game_folder_name(n) for n in names}
+        folder_matches = []
+        for lib in libs:
+            try:
+                common = lib / "steamapps" / "common"
+                if not common.is_dir():
+                    continue
+                for child in common.iterdir():
+                    if not child.is_dir():
+                        continue
+                    try:
+                        if not any(child.iterdir()):
+                            continue
+                    except OSError:
+                        continue
+                    cname = child.name.lower()
+                    if cname in names or _norm_game_folder_name(child.name) in norm_names:
+                        folder_matches.append(lib)
+                        break
+            except Exception:
+                continue
+        if folder_matches:
+            if app_id:
+                app_id_str = str(app_id)
+                for lib in folder_matches:
+                    try:
+                        if (lib / "steamapps" / f"appmanifest_{app_id_str}.acf").is_file():
+                            return lib
+                    except Exception:
+                        pass
+            return folder_matches[0]
+
+    # 2) existing ACF anywhere
+    if app_id:
+        app_id_str = str(app_id)
+        for lib in libs:
+            try:
+                if (lib / "steamapps" / f"appmanifest_{app_id_str}.acf").is_file():
+                    return lib
+            except Exception:
+                continue
+
+    # 3) explicit active library
+    if active is not None:
+        for lib in libs:
+            if _same_resolved_path(lib, active):
+                return lib
+        if active.exists():
+            return active
+
+    # 4) default: most apps, then most free space
+    if libs:
+        counts = {}
+        try:
+            _data, folders = _library_table(steam_path)
+            for key, library in _iter_real_libraries(folders):
+                try:
+                    p = Path(library.get("path", ""))
+                    counts[str(p.resolve())] = len(library.get("apps", {}) or {})
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+        def _rank(lib):
+            try:
+                cnt = counts.get(str(Path(lib).resolve()), 0)
+            except Exception:
+                cnt = 0
+            try:
+                free = shutil.disk_usage(str(lib)).free
+            except Exception:
+                free = 0
+            return (cnt, free)
+
+        return Path(max(libs, key=_rank))
+    return steam_path or active
+
+
+def resolve_existing_installdir(library_path, app_id=None, game_name=None):
+    """Return the actual existing install-folder name when a non-empty game
+    folder matching the app name/app id already exists in this library.
+
+    Existing DepotDownloader/manual installs often use underscores or other
+    punctuation differences (e.g. "JOHN_GLEEP" vs "JOHN GLEEP"). Reusing the
+    real folder name keeps the ACF, Steam and DDMod pointed at the same files.
+    Falls back to the sanitized game name (or app id).
+    """
+    try:
+        from pathvalidate import sanitize_filename
+        safe = sanitize_filename(str(game_name or "")).replace("'", "").strip()
+    except Exception:
+        safe = str(game_name or "").strip()
+    fallback = safe or str(app_id or "")
+
+    wanted_raw = [str(game_name or ""), safe, str(app_id or "")]
+    wanted_norm = {_norm_game_folder_name(x) for x in wanted_raw if str(x).strip()}
+    wanted_norm.discard("")
+
+    common = Path(library_path) / "steamapps" / "common"
+    if not wanted_norm or not common.is_dir():
+        return fallback
+
+    matches = []
+    try:
+        children = list(common.iterdir())
+    except OSError:
+        return fallback
+    for child in children:
+        try:
+            if not child.is_dir():
+                continue
+            if not any(child.iterdir()):
+                continue
+        except OSError:
+            continue
+        norm = _norm_game_folder_name(child.name)
+        if norm not in wanted_norm:
+            continue
+        lname = child.name.lower()
+        if lname == safe.lower():
+            score = 3
+        elif lname == str(game_name or "").strip().lower():
+            score = 2
+        else:
+            score = 1
+        matches.append((score, child.name))
+    if not matches:
+        return fallback
+    matches.sort(key=lambda x: (-x[0], x[1].lower()))
+    return matches[0][1]
 
 
 def ensure_library_has_app(steam_path, library_path, app_id):

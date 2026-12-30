@@ -105,7 +105,7 @@ def _hash_file(path: Path) -> Optional[str]:
         return None
 
 
-def validate_lua_file(path: Path):
+def validate_lua_file(path: Path, depotcache=None):
     """Reuse the existing single-file lua parser used by import_lua_file.
 
     Returns ``(parsed_lua_or_None, reason_or_None)``. Parsing goes through
@@ -123,7 +123,7 @@ def validate_lua_file(path: Path):
         if path.suffix.lower() in (".zip", ".rar", ".7z"):
             from sff.zip import read_lua_from_zip
 
-            text = read_lua_from_zip(path, decode=True)
+            text = read_lua_from_zip(path, decode=True, depotcache=depotcache)
         else:
             text = path.read_text(encoding="utf-8", errors="replace")
     except Exception as exc:
@@ -211,7 +211,7 @@ class BulkImportQueue:
     ):
         self._ui = ui
         self._steam_path = Path(steam_path) if steam_path else None
-        self._active_library = Path(active_library) if active_library else self._steam_path
+        self._active_library = Path(active_library) if active_library else None
         self._progress_cb = progress_cb
 
         self._lock = threading.Lock()
@@ -243,10 +243,11 @@ class BulkImportQueue:
         for dup_path, reason in duplicates:
             skipped_records.append(FileResult(path=dup_path, skipped=True, reason=reason))
 
+        depotcache = (self._steam_path / "depotcache") if self._steam_path else None
         for path in unique:
             ext = path.suffix.lower()
             if ext in (".lua", ".zip", ".rar", ".7z"):
-                parsed, reason = validate_lua_file(path)
+                parsed, reason = validate_lua_file(path, depotcache=depotcache)
                 if parsed is None:
                     skipped_records.append(
                         FileResult(path=path, skipped=True, reason=reason or SKIP_REASON_LUA_PARSE)
@@ -360,8 +361,30 @@ class BulkImportQueue:
         parsed = item.parsed_lua
         app_id = str(parsed.app_id) if parsed is not None else ""
         steam_path = self._steam_path
-        lib_path = self._active_library or steam_path
-        if steam_path is None or lib_path is None:
+        if steam_path is None:
+            return FileResult(
+                path=item.path,
+                app_id=app_id,
+                ok=False,
+                reason="No Steam library selected",
+                failing_step="library",
+            )
+
+        game_name = ""
+        try:
+            from sff.network.http_utils import get_game_name
+            game_name = str(get_game_name(app_id) or "")
+        except Exception:
+            game_name = ""
+
+        from sff.core.storage.vdf import ensure_library_has_app, pick_steam_library
+        lib_path = pick_steam_library(
+            steam_path,
+            app_id=app_id,
+            game_name=game_name,
+            active_library=self._active_library,
+        )
+        if lib_path is None:
             return FileResult(
                 path=item.path,
                 app_id=app_id,
@@ -375,7 +398,6 @@ class BulkImportQueue:
         # All registration helpers are imported from the existing modules
         # so the single-file path and the bulk path stay byte-identical.
         from sff.lua.writer import ACFWriter, ConfigVDFWriter
-        from sff.core.storage.vdf import ensure_library_has_app
 
         if sys.platform == "win32":
             from sff.steam_tools_compat import install_lua_to_steam
@@ -415,16 +437,48 @@ class BulkImportQueue:
         else:
             # Linux: never call install_lua_to_steam (LumaCore is Windows-only).
             self._emit_progress(item, "Registering app ID with SLSSteam")
-            sls_man = getattr(self._ui, "sls_man", None)
-            if sls_man is not None:
-                try:
-                    sls_man.add_ids(parsed)
-                except Exception as exc:
-                    logger.warning("sls_man.add_ids failed: %s", exc)
+            try:
+                from sff.linux.slssteam import ensure_slssteam_registration
+                ok_sls = ensure_slssteam_registration(steam_path, parsed, ui=self._ui)
+                if not ok_sls:
                     result.ok = False
-                    result.failing_step = "sls_man.add_ids"
-                    result.reason = str(exc)
+                    result.failing_step = "slssteam_registration"
+                    result.reason = "SLSsteam config not found or registration failed"
                     return result
+            except Exception as exc:
+                logger.warning("SLSsteam registration failed: %s", exc)
+                result.ok = False
+                result.failing_step = "slssteam_registration"
+                result.reason = str(exc)
+                return result
+
+            # Linux needs the depot decryption keys written to Steam's config.vdf too.
+            self._emit_progress(item, "Adding decryption keys")
+            try:
+                ConfigVDFWriter(steam_path).add_decryption_keys_to_config(parsed)
+            except Exception as exc:
+                logger.warning("add_decryption_keys_to_config failed: %s", exc)
+                result.ok = False
+                result.failing_step = "add_decryption_keys_to_config"
+                result.reason = str(exc)
+                return result
+
+        # Keep a copy of the Lua in saved_lua so the library recognizes the game
+        # as SteaMidra-managed and recent Lua functions work.
+        try:
+            from sff.core.utils import root_folder
+            saved_root = Path.cwd() / "saved_lua"
+            saved_root.mkdir(parents=True, exist_ok=True)
+            contents = getattr(parsed, "contents", "") or ""
+            if contents:
+                (saved_root / f"{app_id}.lua").write_text(contents, encoding="utf-8")
+            try:
+                from sff.recent_files import get_recent_files_manager
+                get_recent_files_manager().add(item.path)
+            except Exception:
+                pass
+        except Exception:
+            logger.debug("saved_lua backup failed", exc_info=True)
 
         # Shared ACF + library entry steps run on every platform.
         self._emit_progress(item, "Writing ACF")
@@ -468,14 +522,18 @@ class BulkImportQueue:
         from sff.core.structs import DepotKeyPair, LuaParsedInfo
 
         steam_path = self._steam_path
-        lib_path = self._active_library or steam_path
-        if steam_path is None or lib_path is None:
+        if steam_path is None:
             return FileResult(
                 path=item.path,
                 ok=False,
                 reason="No Steam library selected",
                 failing_step="library",
             )
+        from sff.core.storage.vdf import pick_steam_library
+        lib_path = pick_steam_library(
+            steam_path,
+            active_library=self._active_library,
+        )
 
         depot_id = item.manifest_depot_id or ""
         manifest_id = item.manifest_id or ""

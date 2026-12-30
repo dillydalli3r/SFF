@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.7.0
+
+### Fixed
+
+- **Linux / SLSsteam registration** — imports now always register the app in SLSsteam (including when the SLSsteam manager was not initialized at startup), seed manifests into Steam's `depotcache`, add depot decryption keys to `config.vdf`, and pick the right Steam library instead of dumping every game into the default library.
+- **Linux ACF and install folder handling** — ACF files now use the real existing install folder name (normalizing punctuation differences such as `JOHN_GLEEP` vs `JOHN GLEEP`), parse manifest sizes and build IDs correctly, and stay writable for Steam.
+- **Linux local imports and downloads** — single-file, bulk, local-folder, DDMod and native download flows all use the same library/folder/registration path; imported games show up correctly in Steam with an ACF matching their files.
+- **SLSsteam config and CloudRedirect compatibility** — `DisableCloud` is set to `no` so CloudRedirect/local cloud sync works, and setup repairs preserve the 64-bit CloudRedirect `LD_PRELOAD` injection in `steam.sh`.
+- **Cloud saves on Linux with 64-bit Steam** — added 64-bit CloudRedirect support, local-folder provider handling, sharded Steam app-info (auto-cloud rule) support, and save/achievement/playtime sync through the local backup folder.
+- **Fork update checks** — update checks now point at this fork's releases.
+
 ## 6.6.6
 
 ### New

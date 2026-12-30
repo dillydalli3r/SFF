@@ -343,13 +343,19 @@ def patch_steam_sh(steam_path: Path, print_fn=print) -> bool:
     install_dir = get_slssteam_install_dir(steam_type)
     ld_audit = f"{install_dir}/library-inject.so:{install_dir}/SLSsteam.so"
     ld_line = f"export LD_AUDIT={ld_audit}"
+    # Keep the 64-bit CloudRedirect preload injection across setup repairs.
+    cloud_redirect_so = Path.home() / ".local/share/CloudRedirect/cloud_redirect.so"
+    preload_line = f"export LD_PRELOAD={cloud_redirect_so}"
 
     try:
         os.chmod(steam_sh, 0o644)
         lines = steam_sh.read_text(encoding="utf-8").splitlines()
-        lines = [l for l in lines if "LD_AUDIT" not in l]
+        lines = [l for l in lines if "LD_AUDIT" not in l
+                 and "cloud_redirect" not in l and "INJECT_CR" not in l]
         insert_idx = min(10, len(lines))
         lines.insert(insert_idx, ld_line)
+        if cloud_redirect_so.exists():
+            lines.insert(insert_idx + 1, preload_line)
         steam_sh.write_text("\n".join(lines) + "\n", encoding="utf-8")
         print_fn(Fore.GREEN + f"Patched steam.sh with LD_AUDIT" + Style.RESET_ALL)
         return True
@@ -408,7 +414,7 @@ def patch_slssteam_config(steam_type: str, print_fn=print) -> bool:
             r"^NotifyInit:.*":            "NotifyInit: yes",
             r"^Notifications:.*":         "Notifications: yes",
             r"^DisableUpdates:.*":        "DisableUpdates: yes",
-            r"^DisableCloud:.*":          "DisableCloud: yes",
+            r"^DisableCloud:.*":          "DisableCloud: no",
             r"^DisableFamilyShareLock:.*": "DisableFamilyShareLock: yes",
         }
         for pattern, replacement in patches.items():
@@ -946,3 +952,74 @@ def check_and_notify_update(print_fn=print) -> None:
         # Already up to date — say nothing.
     except Exception:
         pass
+
+
+def ensure_slssteam_registration(steam_path, parsed, ui=None, print_fn=None):
+    """Register a parsed Lua app (and DLC IDs) with SLSsteam.
+
+    Lazily builds SLSManager when the UI started before SLSsteam's config file
+    existed, and falls back to editing config.yaml directly if that fails.
+    Returns True if the app ID is present in SLSsteam's AdditionalApps.
+    """
+    if not _IS_LINUX:
+        return False
+    try:
+        app_id = str(getattr(parsed, "app_id", parsed) or "").strip()
+    except Exception:
+        app_id = ""
+    if not app_id:
+        return False
+
+    manager = getattr(ui, "sls_man", None) if ui is not None else None
+    if manager is None:
+        try:
+            from sff.app_injector.sls import SLSManager
+            manager = SLSManager(
+                steam_path,
+                getattr(ui, "provider", None) if ui is not None else None,
+            )
+            if ui is not None:
+                try:
+                    ui.sls_man = manager
+                except Exception:
+                    pass
+        except Exception as exc:
+            if print_fn:
+                try:
+                    print_fn(f"SLSManager init warning: {exc}")
+                except Exception:
+                    pass
+            manager = None
+    if manager is not None:
+        try:
+            manager.add_ids(parsed)
+            return True
+        except Exception as exc:
+            if print_fn:
+                try:
+                    print_fn(f"SLSManager registration failed, falling back: {exc}")
+                except Exception:
+                    pass
+
+    # Fallback: edit the config directly so imports never silently skip SLSsteam.
+    try:
+        config_path = get_slssteam_config_dir(detect_steam_type()) / "config.yaml"
+        if not config_path.exists():
+            return False
+        from sff.linux.yaml_config import add_additional_app, add_dlc_data
+        add_additional_app(config_path, app_id, "added by SteaMidra")
+        for pair in getattr(parsed, "depots", []) or []:
+            try:
+                depot_id = str(getattr(pair, "depot_id", "") or "")
+                key = str(getattr(pair, "decryption_key", "") or "")
+            except Exception:
+                continue
+            if depot_id and depot_id != app_id and not key:
+                add_additional_app(config_path, depot_id, f"DLC for {app_id}")
+                try:
+                    add_dlc_data(config_path, app_id, depot_id, "")
+                except Exception:
+                    pass
+        return True
+    except Exception:
+        return False

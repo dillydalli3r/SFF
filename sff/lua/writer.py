@@ -18,6 +18,7 @@
 
 
 import os
+import re
 import shutil
 import time
 
@@ -37,7 +38,7 @@ from sff.network.http_utils import get_game_name
 
 from sff.ui.prompts import prompt_confirm
 
-from sff.core.storage.vdf import VDFLoadAndDumper, vdf_dump, vdf_load
+from sff.core.storage.vdf import VDFLoadAndDumper, vdf_dump, vdf_load, resolve_existing_installdir
 
 from sff.core.structs import LuaParsedInfo
 
@@ -89,16 +90,20 @@ class ACFWriter:
         acf_file = self.steam_lib_path / f"steamapps/appmanifest_{lua.app_id}.acf"
         do_write_acf = True
         if acf_file.exists():
-            do_write_acf = not prompt_confirm(
-                ".acf file found. Are you updating a game you already have installed"
-                " or is this a new installation?",
-                true_msg="Update",
-                false_msg="New",
-            )
+            # Never block a GUI worker on an interactive prompt.
+            if sys.stdin is not None and sys.stdin.isatty():
+                do_write_acf = not prompt_confirm(
+                    ".acf file found. Are you updating a game you already have installed"
+                    " or is this a new installation?",
+                    true_msg="Update",
+                    false_msg="New",
+                )
+            else:
+                do_write_acf = True
         if do_write_acf:
             app_name = get_game_name(lua.app_id)
             app_id_str = str(lua.app_id)
-            installdir = sanitize_filename(app_name).replace("'", "").strip()
+            installdir = resolve_existing_installdir(self.steam_lib_path, app_id_str, app_name)
             manifest_map = _manifest_map_for_lua(lua, manifest_override)
             acf_file.parent.mkdir(parents=True, exist_ok=True)
             if not installdir:
@@ -108,19 +113,51 @@ class ACFWriter:
                     f"Using '{installdir}' as fallback — rename the folder manually if needed."
                 )
             print(f"installdir will be set to: {installdir}")
+
+            contents = getattr(lua, "contents", "") or ""
+            manifest_sizes: dict[str, int] = {}
+            for m in re.finditer(
+                r'setManifestid\s*\(\s*(\d+)\s*,\s*["\']\d+["\']\s*,\s*(\d+)\s*\)',
+                contents,
+            ):
+                manifest_sizes[m.group(1)] = int(m.group(2))
+            if str(buildid) in ("", "0", "None"):
+                bm = re.search(r"^\s*--\s*Build:\s*(\d+)", contents, re.MULTILINE)
+                if bm:
+                    buildid = bm.group(1)
+
+            if not size_on_disk:
+                size_on_disk = sum(
+                    manifest_sizes.get(str(depot_id), 0)
+                    for depot_id in (manifest_map or {})
+                )
+            if not size_on_disk:
+                try:
+                    game_dir = self.steam_lib_path / "steamapps" / "common" / installdir
+                    if game_dir.is_dir():
+                        size_on_disk = sum(
+                            f.stat().st_size
+                            for f in game_dir.rglob("*")
+                            if f.is_file()
+                        )
+                except Exception:
+                    pass
+
             app_state: dict = {
                 "appid": app_id_str,
-                "universe": "1",
+                "Universe": "1",
                 "name": app_name,
                 "StateFlags": "4",
                 "installdir": installdir,
                 "LastUpdated": str(int(time.time())),
+                "LastPlayed": "0",
                 "SizeOnDisk": str(size_on_disk),
                 "StagingSize": "0",
                 "buildid": str(buildid),
+                "LastOwner": "0",
                 "UpdateResult": "0",
-                "BytesToDownload": str(size_on_disk),
-                "BytesDownloaded": str(size_on_disk),
+                "BytesToDownload": "0",
+                "BytesDownloaded": "0",
                 "BytesToStage": "0",
                 "BytesStaged": "0",
                 "TargetBuildID": str(buildid),
@@ -133,7 +170,7 @@ class ACFWriter:
                 depot_list = list(manifest_map.items())
                 installed = {}
                 for i, (depot_id, manifest_id) in enumerate(depot_list):
-                    depot_size = str(size_on_disk) if i == 0 and size_on_disk else "0"
+                    depot_size = str(manifest_sizes.get(str(depot_id), 0))
                     installed[str(depot_id)] = {"manifest": str(manifest_id), "size": depot_size}
                 app_state["InstalledDepots"] = installed
                 print(
@@ -144,12 +181,12 @@ class ACFWriter:
                     + ("..." if len(manifest_map) > 3 else "")
                 )
             acf_contents = {"AppState": app_state}
-            vdf_dump(acf_file, acf_contents)
             try:
-                if sys.platform != "win32":
-                    os.chmod(acf_file, 0o444)
+                if acf_file.exists():
+                    os.chmod(acf_file, 0o644)
             except OSError:
                 pass
+            vdf_dump(acf_file, acf_contents)
             print(f"Wrote .acf file to {acf_file}")
         else:
             # Clear stale error state so Steam doesn't keep retrying a
@@ -170,7 +207,7 @@ class ACFWriter:
             return
         app_name = get_game_name(lua.app_id)
         app_id_str = str(lua.app_id)
-        installdir = sanitize_filename(app_name).replace("'", "").strip()
+        installdir = resolve_existing_installdir(self.steam_lib_path, app_id_str, app_name)
         manifest_map = _manifest_map_for_lua(lua, manifest_override)
         if not installdir:
             installdir = app_id_str

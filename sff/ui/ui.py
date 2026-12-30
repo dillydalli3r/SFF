@@ -211,6 +211,19 @@ class UI:
         self.download_manager: Optional["DownloadManager"] = None
         self.init_midi_player()
 
+    def ensure_sls_man(self):
+        """Return SLSManager, lazily constructing it if config.yaml now exists."""
+        if getattr(self, "sls_man", None) is not None:
+            return self.sls_man
+        if getattr(self, "os_type", None) != OSType.LINUX:
+            return None
+        try:
+            self.sls_man = SLSManager(self.steam_path, self.provider)
+        except Exception as _sls_err:
+            logger.debug("SLSManager unavailable: %s", _sls_err)
+            self.sls_man = None
+        return self.sls_man
+
     def _steam_provider(self):
         import threading
         if threading.current_thread() is threading.main_thread():
@@ -811,10 +824,11 @@ class UI:
                 app_id=int(parsed_lua.app_id), game_name=game_name,
             )
         set_stats_and_achievements(int(parsed_lua.app_id))
-        if self.sls_man:
+        sls_man = self.ensure_sls_man()
+        if sls_man:
             print(Fore.YELLOW + "\nAdding to SLSSteam config:" + Style.RESET_ALL)
-            self.sls_man.add_ids(parsed_lua)
-            self.sls_man.dlc_check(self.provider, int(parsed_lua.app_id))
+            sls_man.add_ids(parsed_lua)
+            sls_man.dlc_check(self.provider, int(parsed_lua.app_id))
         print(Fore.YELLOW + "\nAdding Decryption Keys:" + Style.RESET_ALL)
         config.add_decryption_keys_to_config(parsed_lua)
         lua_manager.backup_lua(parsed_lua)
@@ -863,7 +877,8 @@ class UI:
                 for m in _MANIFEST_RE.finditer(parsed_lua.contents or "")
             }
             _game_name_str = get_game_name(parsed_lua.app_id)
-            _installdir = sanitize_filename(_game_name_str).replace("'", "").strip() or str(parsed_lua.app_id)
+            from sff.core.storage.vdf import resolve_existing_installdir as _resolve_installdir
+            _installdir = _resolve_installdir(lib_path, str(parsed_lua.app_id), _game_name_str)
             _game_data = {
                 "appid": str(parsed_lua.app_id),
                 "depots": {
@@ -999,6 +1014,14 @@ class UI:
         downloader.use_hubcap = False
         if use_hubcap:
             _maybe_prompt_manifest_pins(parsed_lua)
+        try:
+            from sff.core.storage.vdf import pick_steam_library as _pick_lib
+            _gn = str(get_game_name(parsed_lua.app_id) or "")
+            _picked = _pick_lib(self.steam_path, app_id=str(parsed_lua.app_id), game_name=_gn, active_library=lib_path)
+            if _picked is not None:
+                lib_path = _picked
+        except Exception:
+            pass
         config = ConfigVDFWriter(self.steam_path)
         acf = ACFWriter(lib_path)
         if parsed_lua.path:
@@ -1011,10 +1034,11 @@ class UI:
                 app_id=int(parsed_lua.app_id), game_name=game_name,
             )
         set_stats_and_achievements(int(parsed_lua.app_id))
-        if self.sls_man:
+        sls_man = self.ensure_sls_man()
+        if sls_man:
             print(Fore.YELLOW + "\nAdding to SLSSteam config:" + Style.RESET_ALL)
-            self.sls_man.add_ids(parsed_lua)
-            self.sls_man.dlc_check(self.provider, int(parsed_lua.app_id), auto_add_depot_dlcs=True)
+            sls_man.add_ids(parsed_lua)
+            sls_man.dlc_check(self.provider, int(parsed_lua.app_id), auto_add_depot_dlcs=True)
             try:
                 from sff.linux.slssteam import detect_steam_type, patch_slssteam_config
                 patch_slssteam_config(detect_steam_type(), print)
@@ -1062,9 +1086,8 @@ class UI:
             print(Fore.RED + ".NET 9 is required for DepotDownloaderMod. Aborting download." + Style.RESET_ALL)
             return MainReturnCode.LOOP_NO_PROMPT
         game_name_str = get_game_name(parsed_lua.app_id)
-        installdir = sanitize_filename(game_name_str).replace("'", "").strip()
-        if not installdir:
-            installdir = str(parsed_lua.app_id)
+        from sff.core.storage.vdf import resolve_existing_installdir as _resolve_installdir
+        installdir = _resolve_installdir(lib_path, str(parsed_lua.app_id), game_name_str)
         game_data = {
             "appid": str(parsed_lua.app_id),
             "depots": {
