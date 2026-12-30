@@ -102,7 +102,18 @@ class ManifestDownloader:
             manifests_staging_dir(),
             self.steam_path / "depotcache",
             self.steam_path / "config" / "depotcache",
+            self.steam_path / "steamapps" / "depotcache",
         ]
+        # Steam stores manifests inside the library's steamapps/depotcache
+        # (especially after an automatic update). Search every library so
+        # existing manifests are reused instead of re-fetched.
+        try:
+            from sff.core.storage.vdf import get_steam_libs
+            for lib in get_steam_libs(self.steam_path):
+                dirs.append(Path(lib) / "depotcache")
+                dirs.append(Path(lib) / "steamapps" / "depotcache")
+        except Exception:
+            pass
         seen = set()
         out = []
         for directory in dirs:

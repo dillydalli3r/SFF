@@ -314,17 +314,6 @@ def _bridge_run_local_import(bridge, app_id, lua_path, manifest_folder=''):
         }))
         if hasattr(bridge._ui, "app_list_man") and bridge._ui.app_list_man:
             bridge._ui.app_list_man.add_ids(parsed)
-        elif sys.platform == "linux":
-            try:
-                from sff.linux.slssteam import ensure_slssteam_registration, detect_steam_type, patch_slssteam_config
-                if not ensure_slssteam_registration(steam_path, parsed, ui=bridge._ui):
-                    return False
-                try:
-                    patch_slssteam_config(detect_steam_type(), lambda _: None)
-                except Exception:
-                    pass
-            except Exception:
-                return False
 
         dl_result = None
         if sys.platform.startswith("linux"):
@@ -364,6 +353,28 @@ def _bridge_run_local_import(bridge, app_id, lua_path, manifest_folder=''):
             "app_id": app_id, "status": "Registering library entry", "progress": 80
         }))
         ensure_library_has_app(steam_path, dest, actual_app_id)
+
+        # Register with SLSsteam LAST so a running Steam client hot-adds the
+        # app only after files + ACF are in place (otherwise Steam shows
+        # Install and a 0-depot update wipes the ACF).
+        if sys.platform == "linux" and not (
+            hasattr(bridge._ui, "app_list_man") and bridge._ui.app_list_man
+        ):
+            try:
+                from sff.linux.slssteam import (
+                    ensure_slssteam_registration,
+                    detect_steam_type,
+                    patch_slssteam_config,
+                )
+                if not ensure_slssteam_registration(steam_path, parsed, ui=bridge._ui):
+                    return False
+                try:
+                    patch_slssteam_config(detect_steam_type(), lambda _: None)
+                except Exception:
+                    pass
+            except Exception as exc:
+                logger.warning("SLSsteam registration failed: %s", exc)
+                return False
 
         if dl_result is not None and not dl_result.get("ok"):
             bridge.download_progress.emit(json.dumps({
@@ -2135,21 +2146,6 @@ def _bridge_import_local_lua(bridge, app_id, lua_path, manifest_folder=''):
             ConfigVDFWriter(steam_path).add_decryption_keys_to_config(parsed)
             if hasattr(bridge._ui, "app_list_man") and bridge._ui.app_list_man:
                 bridge._ui.app_list_man.add_ids(parsed)
-            elif sys.platform == "linux":
-                try:
-                    from sff.linux.slssteam import (
-                        ensure_slssteam_registration,
-                        detect_steam_type,
-                        patch_slssteam_config,
-                    )
-                    if not ensure_slssteam_registration(steam_path, parsed, ui=bridge._ui):
-                        return (False, "SLSsteam config missing or registration failed")
-                    try:
-                        patch_slssteam_config(detect_steam_type(), lambda _: None)
-                    except Exception:
-                        pass
-                except Exception as _sls_err:
-                    return (False, f"SLSsteam registration failed: {_sls_err}")
             dl_result = None
             if sys.platform.startswith("linux"):
                 try:
@@ -2177,6 +2173,23 @@ def _bridge_import_local_lua(bridge, app_id, lua_path, manifest_folder=''):
             if hasattr(acf, "patch_workshop_acf"):
                 acf.patch_workshop_acf(parsed)
             ensure_library_has_app(steam_path, dest, actual_app_id)
+            if sys.platform == "linux" and not (
+                hasattr(bridge._ui, "app_list_man") and bridge._ui.app_list_man
+            ):
+                try:
+                    from sff.linux.slssteam import (
+                        ensure_slssteam_registration,
+                        detect_steam_type,
+                        patch_slssteam_config,
+                    )
+                    if not ensure_slssteam_registration(steam_path, parsed, ui=bridge._ui):
+                        return (False, "SLSsteam config missing or registration failed")
+                    try:
+                        patch_slssteam_config(detect_steam_type(), lambda _: None)
+                    except Exception:
+                        pass
+                except Exception as _sls_err:
+                    return (False, f"SLSsteam registration failed: {_sls_err}")
             if dl_result is not None and not dl_result.get("ok"):
                 return (False, "Game files failed to download (see log)")
             return (True, "Local Lua imported without API/DDMod")

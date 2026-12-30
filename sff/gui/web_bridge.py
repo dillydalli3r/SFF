@@ -999,31 +999,6 @@ class WebBridge(QObject):
             }))
             if hasattr(self._ui, "app_list_man") and self._ui.app_list_man:
                 self._ui.app_list_man.add_ids(parsed)
-            elif sys.platform == "linux":
-                try:
-                    from sff.linux.slssteam import (
-                        ensure_slssteam_registration,
-                        detect_steam_type,
-                        patch_slssteam_config,
-                    )
-                    if not ensure_slssteam_registration(steam_path, parsed, ui=self._ui):
-                        self.download_progress.emit(json.dumps({
-                            "app_id": app_id,
-                            "status": "Error: SLSsteam config missing or registration failed",
-                            "progress": 0,
-                        }))
-                        return False
-                    try:
-                        patch_slssteam_config(detect_steam_type(), lambda _: None)
-                    except Exception:
-                        pass
-                except Exception as _sls_err:
-                    self.download_progress.emit(json.dumps({
-                        "app_id": app_id,
-                        "status": f"Error: SLSsteam registration failed: {_sls_err}",
-                        "progress": 0,
-                    }))
-                    return False
 
             dl_result = None
             if sys.platform.startswith("linux"):
@@ -1063,6 +1038,34 @@ class WebBridge(QObject):
                 "app_id": app_id, "status": "Registering library entry", "progress": 80
             }))
             ensure_library_has_app(steam_path, dest, actual_app_id)
+
+            if sys.platform == "linux" and not (
+                hasattr(self._ui, "app_list_man") and self._ui.app_list_man
+            ):
+                try:
+                    from sff.linux.slssteam import (
+                        ensure_slssteam_registration,
+                        detect_steam_type,
+                        patch_slssteam_config,
+                    )
+                    if not ensure_slssteam_registration(steam_path, parsed, ui=self._ui):
+                        self.download_progress.emit(json.dumps({
+                            "app_id": app_id,
+                            "status": "Error: SLSsteam config missing or registration failed",
+                            "progress": 0,
+                        }))
+                        return False
+                    try:
+                        patch_slssteam_config(detect_steam_type(), lambda _: None)
+                    except Exception:
+                        pass
+                except Exception as _sls_err:
+                    self.download_progress.emit(json.dumps({
+                        "app_id": app_id,
+                        "status": f"Error: SLSsteam registration failed: {_sls_err}",
+                        "progress": 0,
+                    }))
+                    return False
 
             if dl_result is not None and not dl_result.get("ok"):
                 self.download_progress.emit(json.dumps({

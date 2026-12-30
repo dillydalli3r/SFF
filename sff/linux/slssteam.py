@@ -350,8 +350,15 @@ def patch_steam_sh(steam_path: Path, print_fn=print) -> bool:
     try:
         os.chmod(steam_sh, 0o644)
         lines = steam_sh.read_text(encoding="utf-8").splitlines()
+        def _is_headcrab_notify(line: str) -> bool:
+            low = line.lower()
+            return "notify-send" in low and (
+                "h3adcr" in low or "$notif" in low or "client:" in low
+            )
+
         lines = [l for l in lines if "LD_AUDIT" not in l
-                 and "cloud_redirect" not in l and "INJECT_CR" not in l]
+                 and "cloud_redirect" not in l and "INJECT_CR" not in l
+                 and not _is_headcrab_notify(l)]
         insert_idx = min(10, len(lines))
         lines.insert(insert_idx, ld_line)
         if cloud_redirect_so.exists():
@@ -424,7 +431,7 @@ def patch_slssteam_config(steam_type: str, print_fn=print) -> bool:
             r"^WarnHashMissmatch:.*":      "WarnHashMissmatch: no",
             r"^NotifyInit:.*":            "NotifyInit: no",
             r"^Notifications:.*":         "Notifications: no",
-            r"^DisableUpdates:.*":        "DisableUpdates: yes",
+            r"^DisableUpdates:.*":        "DisableUpdates: no",
             r"^DisableCloud:.*":          "DisableCloud: no",
             r"^DisableFamilyShareLock:.*": "DisableFamilyShareLock: yes",
         }
@@ -436,7 +443,7 @@ def patch_slssteam_config(steam_type: str, print_fn=print) -> bool:
         if patched is not None:
             text = patched
         marker.write_text("patched by SteaMidra\n", encoding="utf-8")
-        print_fn(Fore.GREEN + "SLSsteam config.yaml patched (SafeMode, WarnHashMissmatch, NotifyInit off, DisableUpdates, DisableCloud, DisableFamilyShareLock, missing fields filled)." + Style.RESET_ALL)
+        print_fn(Fore.GREEN + "SLSsteam config.yaml patched (SafeMode, WarnHashMissmatch, NotifyInit off, DisableUpdates no, DisableCloud, DisableFamilyShareLock, missing fields filled)." + Style.RESET_ALL)
         return True
     except Exception as e:
         print_fn(Fore.YELLOW + f"Could not patch SLSsteam config.yaml: {e}" + Style.RESET_ALL)
@@ -525,6 +532,12 @@ def _cr_filter(lines: list[str]) -> list[str]:
         # Strip lines calling CR functions directly
         if lower.strip() in ("crinstall", "crinstall;", "wherecr_install", "crconfigcheck"):
             out.append("# [SteaMidra] CloudRedirect call blocked\n")
+            continue
+        # Strip headcrab's "h3adcr-b / Client: <version>" desktop popup.
+        if "notify-send" in lower and (
+            "h3adcr" in lower or "$notif" in lower or "client:" in lower
+        ):
+            out.append("# [SteaMidra] headcrab notification removed\n")
             continue
         # Strip crconfigcheck and crinstall function calls with ;
         out.append(line)

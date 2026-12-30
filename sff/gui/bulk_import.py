@@ -269,6 +269,7 @@ def download_lua_game_linux(parsed, lib_path, steam_path, *, app_info=None,
         selected = filter_depots_by_os(
             keyed_ids, app_info or {}, print_fn=log, os_name="linux"
         )
+        download_os = "all"
         # If the main app only ships Windows/macOS depots because it runs via
         # Proton, the strict Linux filter can leave only DLC/OST depots (or
         # nothing). Fall back to Windows depots (Proton) when no known Linux
@@ -283,6 +284,36 @@ def download_lua_game_linux(parsed, lib_path, steam_path, *, app_info=None,
                 selected = keyed_ids
         if not selected:
             selected = keyed_ids
+        # Only install depots that belong to the main app when app metadata is
+        # available. Keyless addappid packs often bundle separate DLC/OST app
+        # depots; putting those in the main game's ACF makes Steam think the
+        # install is outdated and delete those files on its next update pass.
+        if known_keyed:
+            selected = [d for d in selected if d in known_keyed]
+        if not selected:
+            selected = list(known_keyed) if known_keyed else keyed_ids
+
+        # Pick a file filter that matches the selected depot set. Filtering a
+        # Windows/Proton depot with the Linux filter strips every .exe/.dll —
+        # the game then lands without its executable and Steam reports
+        # "Files Missing". Only apply the Linux filter when a known Linux
+        # depot is actually selected.
+        selected_known = [d for d in selected if d in known_keyed]
+        selected_oslists = []
+        for did in selected_known:
+            meta = depots_meta.get(did, {})
+            cfg = meta.get("config", {}) if isinstance(meta, dict) else {}
+            oslist = str(cfg.get("oslist", "") or "").strip().lower() if isinstance(cfg, dict) else ""
+            if oslist:
+                selected_oslists.append(oslist)
+        if any("linux" in x for x in selected_oslists):
+            download_os = "linux"
+        elif any("windows" in x for x in selected_oslists):
+            download_os = "windows"
+        elif selected_known:
+            # Shared depot (no oslist) — don't strip platform binaries.
+            download_os = "all"
+        out["download_os"] = download_os
         out["selected_depots"] = selected
 
         manifests_all = dict(getattr(parsed, "manifest_overrides", {}) or {})
@@ -290,16 +321,56 @@ def download_lua_game_linux(parsed, lib_path, steam_path, *, app_info=None,
         try:
             from sff.core.utils import manifests_staging_dir
             staging = manifests_staging_dir()
-            if staging.exists():
-                for f in staging.glob("*.manifest"):
-                    parts = f.stem.split("_", 1)
-                    if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
-                        manifests_all.setdefault(parts[0], parts[1])
+        except Exception:
+            staging = None
+
+        # Discover manifests already present on disk: staging + every Steam
+        # depotcache. This lets re-imports / post-update imports reuse cached
+        # manifests instead of re-fetching them. Pick the newest file per depot.
+        cache_dirs = []
+        if staging is not None:
+            cache_dirs.append(staging)
+        try:
+            cache_dirs.extend([
+                Path(steam_path) / "depotcache",
+                Path(steam_path) / "config" / "depotcache",
+                Path(steam_path) / "steamapps" / "depotcache",
+                Path(lib_path) / "depotcache",
+                Path(lib_path) / "steamapps" / "depotcache",
+            ])
+            from sff.core.storage.vdf import get_steam_libs
+            for _lib in get_steam_libs(steam_path):
+                cache_dirs.append(Path(_lib) / "depotcache")
+                cache_dirs.append(Path(_lib) / "steamapps" / "depotcache")
         except Exception:
             pass
+        newest: dict[str, tuple[float, str]] = {}
+        for cdir in cache_dirs:
+            try:
+                if not cdir.is_dir():
+                    continue
+                for f in cdir.glob("*.manifest"):
+                    parts = f.stem.split("_", 1)
+                    if len(parts) != 2 or not parts[0].isdigit() or not parts[1].isdigit():
+                        continue
+                    try:
+                        mt = f.stat().st_mtime
+                    except OSError:
+                        mt = 0.0
+                    prev = newest.get(parts[0])
+                    if prev is None or mt >= prev[0]:
+                        newest[parts[0]] = (mt, parts[1])
+            except OSError:
+                continue
+        for did, (_mt, gid) in newest.items():
+            manifests_all.setdefault(did, gid)
         manifests_selected = {d: manifests_all[d] for d in selected if d in manifests_all}
         out["manifests"] = manifests_selected
 
+        # Only report the latest build ID when the manifests we actually
+        # installed match Steam's latest public manifests. For older pinned
+        # manifests keep buildid 0 so Steam detects the update and downloads it
+        # (instead of falsely thinking the install is already up to date).
         buildid = "0"
         try:
             b = ((depots_meta.get("branches") or {}).get("public") or {}).get("buildid")
@@ -307,6 +378,18 @@ def download_lua_game_linux(parsed, lib_path, steam_path, *, app_info=None,
                 buildid = str(b)
         except Exception:
             pass
+        if buildid != "0" and selected_known:
+            for did in selected_known:
+                try:
+                    meta = depots_meta.get(did, {}) or {}
+                    pub = ((meta.get("manifests") or {}).get("public") or {})
+                    pub_gid = str(pub.get("gid") or "") if isinstance(pub, dict) else str(pub or "")
+                    used_gid = str(manifests_all.get(did) or "")
+                    if pub_gid and used_gid and used_gid != pub_gid:
+                        buildid = "0"
+                        break
+                except Exception:
+                    continue
         out["buildid"] = buildid
 
         from sff.core.storage.vdf import resolve_existing_installdir
@@ -333,7 +416,7 @@ def download_lua_game_linux(parsed, lib_path, steam_path, *, app_info=None,
         }
         ok, size_on_disk = run_download(
             game_data, selected, lib_path, steam_path,
-            print_fn=log, os_name="linux",
+            print_fn=log, os_name=download_os,
         )
         out["ok"] = bool(ok)
         out["size_on_disk"] = int(size_on_disk or 0)
@@ -660,24 +743,10 @@ class BulkImportQueue:
                     result.reason = str(exc)
                     return result
         else:
-            # Linux: SLSsteam consumes config.yaml (LumaCore is Windows-only).
-            self._emit_progress(item, "Registering app ID with SLSsteam")
-            try:
-                from sff.linux.slssteam import ensure_slssteam_registration
-                ok_sls = ensure_slssteam_registration(steam_path, parsed, ui=self._ui)
-                if not ok_sls:
-                    result.ok = False
-                    result.failing_step = "slssteam_registration"
-                    result.reason = "SLSsteam config not found or registration failed"
-                    return result
-            except Exception as exc:
-                logger.warning("SLSsteam registration failed: %s", exc)
-                result.ok = False
-                result.failing_step = "slssteam_registration"
-                result.reason = str(exc)
-                return result
-
-            # Linux needs the depot decryption keys written to Steam's config.vdf too.
+            # Linux: write depot keys now; SLSsteam registration happens last
+            # (after the game files and ACF exist) so a running Steam client
+            # hot-adds the game as already installed instead of showing
+            # Install and wiping the ACF with a 0-depot update.
             self._emit_progress(item, "Adding decryption keys")
             try:
                 ConfigVDFWriter(steam_path).add_decryption_keys_to_config(parsed)
@@ -748,6 +817,23 @@ class BulkImportQueue:
             result.failing_step = "ensure_library_has_app"
             result.reason = str(exc)
             return result
+
+        if sys.platform.startswith("linux"):
+            self._emit_progress(item, "Registering app ID with SLSsteam")
+            try:
+                from sff.linux.slssteam import ensure_slssteam_registration
+                ok_sls = ensure_slssteam_registration(steam_path, parsed, ui=self._ui)
+                if not ok_sls:
+                    result.ok = False
+                    result.failing_step = "slssteam_registration"
+                    result.reason = "SLSsteam config not found or registration failed"
+                    return result
+            except Exception as exc:
+                logger.warning("SLSsteam registration failed: %s", exc)
+                result.ok = False
+                result.failing_step = "slssteam_registration"
+                result.reason = str(exc)
+                return result
 
         if dl_result is not None and not dl_result.get("ok"):
             result.ok = False
