@@ -443,26 +443,22 @@ def download_depot(
         flags = mapping.get("flags", 0)
         if flags & 0x40 or not filename:
             continue
-        if os_filter and os_filter != "all":
-            lo = filename.lower()
-            if os_filter == "linux":
-                if lo.endswith((".dll", ".exe")):
-                    os_filtered_count += 1; continue
-                if "/win" in lo and "/window" not in lo:
-                    os_filtered_count += 1; continue
-            elif os_filter == "windows":
-                if lo.endswith((".so", ".dylib")):
-                    os_filtered_count += 1; continue
-                if re.search(r"/(linux|osx|mac)/", lo):
-                    os_filtered_count += 1; continue
-
+        # Never drop files based on extension/directory.  A Linux Unity
+        # depot includes managed assemblies under ``Managed/*.dll`` (and
+        # sometimes ``.exe`` data) that the native executable cannot start
+        # without.  Steam downloads every file in the selected OS depot's
+        # manifest; SteaMidra must do the same.
         file_path = output_dir / filename
         file_path.parent.mkdir(parents=True, exist_ok=True)
         file_size = mapping.get("size", 0)
-        if file_size and not file_path.exists():
+        if file_size:
             try:
-                with open(file_path, "wb") as f:
-                    f.truncate(file_size)
+                if not file_path.exists() or file_path.stat().st_size != file_size:
+                    # Match the manifest file size so stale tail/partial data
+                    # from a previous version cannot corrupt the verification
+                    # or leave a mismatched file on disk.
+                    with open(file_path, "wb") as f:
+                        f.truncate(file_size)
             except OSError:
                 pass
 

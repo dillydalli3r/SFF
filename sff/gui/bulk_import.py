@@ -293,11 +293,9 @@ def download_lua_game_linux(parsed, lib_path, steam_path, *, app_info=None,
         if not selected:
             selected = list(known_keyed) if known_keyed else keyed_ids
 
-        # Pick a file filter that matches the selected depot set. Filtering a
-        # Windows/Proton depot with the Linux filter strips every .exe/.dll —
-        # the game then lands without its executable and Steam reports
-        # "Files Missing". Only apply the Linux filter when a known Linux
-        # depot is actually selected.
+        # The native downloader installs every file in the selected OS
+        # depot's manifest (including Linux Unity Managed/*.dll files).  The
+        # download_os value is retained as metadata only.
         selected_known = [d for d in selected if d in known_keyed]
         selected_oslists = []
         for did in selected_known:
@@ -820,6 +818,11 @@ class BulkImportQueue:
             return result
 
         if sys.platform.startswith("linux"):
+            try:
+                from sff.linux.steam_compat import ensure_native_compat_tool
+                ensure_native_compat_tool(steam_path, app_id, app_info=app_info)
+            except Exception:
+                pass
             self._emit_progress(item, "Registering app ID with SLSsteam")
             try:
                 from sff.linux.slssteam import ensure_slssteam_registration

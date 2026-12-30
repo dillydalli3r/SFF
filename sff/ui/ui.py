@@ -830,6 +830,12 @@ class UI:
         acf.write_acf(parsed_lua)
         acf.patch_workshop_acf(parsed_lua)
         ensure_library_has_app(self.steam_path, lib_path, str(parsed_lua.app_id))
+        if sys.platform.startswith("linux"):
+            try:
+                from sff.linux.steam_compat import ensure_native_compat_tool
+                ensure_native_compat_tool(self.steam_path, parsed_lua.app_id, log=print)
+            except Exception:
+                pass
         print(Fore.YELLOW + "\nDownloading Manifests:" + Style.RESET_ALL)
         # Check if parallel downloads are enabled
         use_parallel = get_setting(Settings.USE_PARALLEL_DOWNLOADS)
@@ -1315,6 +1321,17 @@ class UI:
         )
         acf.patch_workshop_acf(parsed_lua)
         ensure_library_has_app(self.steam_path, lib_path, str(parsed_lua.app_id))
+        if sys.platform.startswith("linux"):
+            try:
+                from sff.linux.steam_compat import ensure_native_compat_tool
+                ensure_native_compat_tool(
+                    self.steam_path,
+                    parsed_lua.app_id,
+                    app_info=_app_info_os,
+                    log=print,
+                )
+            except Exception:
+                pass
         if self.download_manager and _tracking_item:
             self.download_manager.complete_external(_tracking_item, success=download_ok)
         duration = time.time() - start_time

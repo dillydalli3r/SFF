@@ -1059,6 +1059,12 @@ class WebBridge(QObject):
                 "app_id": app_id, "status": "Registering library entry", "progress": 80
             }))
             ensure_library_has_app(steam_path, dest, actual_app_id)
+            if sys.platform.startswith("linux"):
+                try:
+                    from sff.linux.steam_compat import ensure_native_compat_tool
+                    ensure_native_compat_tool(steam_path, actual_app_id, app_info=app_info)
+                except Exception:
+                    pass
 
             if sys.platform == "linux" and not (
                 hasattr(self._ui, "app_list_man") and self._ui.app_list_man

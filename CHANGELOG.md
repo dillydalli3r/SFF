@@ -1,3 +1,11 @@
+## 2.8.6
+
+### Fixed
+
+* **Games were missing required `.dll` files after install** — the native downloader no longer filters out `.exe`/`.dll` (or OS-named folders) from a depot manifest. Linux Unity games like CRACK need their `*_Data/Managed/*.dll` assemblies; previous installs stripped them, so Steam showed the game installed but it crashed at launch (`mscorlib.dll was not found`). Existing stale/wrong-size files are now truncated to the manifest size and re-verified/repaired on reinstall.
+* **Fixed Steam launch error 51 ("compatibility tool configuration failed")** — newly injected native Linux apps could miss Steam's automatic `native` compatibility-tool mapping because Steam's first mapping scan raced the appinfo download. SteaMidra now sets the native mapping for native-Linux apps through Steam's `SpecifyCompatTool` API (with a `config.vdf` fallback), preserves explicit user Proton overrides, and backfills missing mappings for existing SteaMidra games on startup.
+* **DLC/platform manifest filtering** — normal store installs only resolve manifest overrides for depots with decryption keys present in the Lua, and DLC appinfo metadata is merged for OS filtering/sizes so impossible DLC depots are not queued or written to the ACF as 0-byte entries.
+
 ## 2.8.5
 
 ### Fixed / Improved

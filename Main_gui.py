@@ -508,6 +508,30 @@ def main():
     _guard.start_server(_on_show_from_second_instance, on_file=_on_file_from_second_instance)
     app.aboutToQuit.connect(_guard.cleanup)
 
+    # Self-heal missing Steam Play → native mappings for existing
+    # SteaMidra-added Linux games (Steam's first mapping scan can race the
+    # appinfo download and leave newly injected apps unable to launch with
+    # AppError_51 "compatibility tool configuration failed").
+    if sys.platform.startswith("linux"):
+        def _heal_native_compat_mappings():
+            try:
+                from sff.linux.steam_compat import heal_managed_native_compat_tools
+                fixed = heal_managed_native_compat_tools(steam_path)
+                if fixed:
+                    logger.info(
+                        "Backfilled native compatibility mapping for %d app(s)",
+                        fixed,
+                    )
+            except Exception as exc:
+                logger.debug("Native compatibility mapping heal failed: %s", exc)
+
+        import threading as _compat_threading
+        _compat_threading.Thread(
+            target=_heal_native_compat_mappings,
+            name="steamidra-compat-heal",
+            daemon=True,
+        ).start()
+
     from sff.uri_handler import UriHandler
     if not UriHandler.is_registered():
         UriHandler.register()
