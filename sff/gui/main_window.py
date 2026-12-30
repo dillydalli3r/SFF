@@ -1770,12 +1770,7 @@ class SFFMainWindow(QMainWindow):
             event.ignore()
             self.hide()
             self._release_webview_gpu()
-            if not self._tray_hide_notified:
-                self._tray_hide_notified = True
-                self._tray.notify(
-                    "SteaMidra",
-                    "SteaMidra is running in the system tray. Click the ^ arrow near the clock to find it.",
-                )
+            self._tray_hide_notified = True
         else:
             # OFF branch: the tray icon is parented to QApplication, so leaving
             # it alive after event.accept() keeps the process running. Hide it

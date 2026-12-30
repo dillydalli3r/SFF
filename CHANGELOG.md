@@ -1,3 +1,9 @@
+## 2.8.4
+
+### Fixed
+
+* **Removed the "SteaMidra is running in the system tray" popup** (and the matching tray-startup balloon) on minimize-to-tray/startup.
+
 ## 2.8.3
 
 ### Fixed / Improved
