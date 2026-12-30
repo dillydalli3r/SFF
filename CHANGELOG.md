@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.7.1
+
+### Fixed
+
+- **Lua app-ID detection for depot-first files** — Hubcap/SteamTools archives that list keyed depots first and the real base app last (for example `5279840.zip` for SCRAPSCRAP) no longer import under the first depot ID. The parser now selects the real base app ID using manifest/comment/unkeyed heuristics and excludes the base app from the depot key list.
+- **Local import uses the parsed app ID everywhere** — saved Lua backups, SLSsteam registration, Steam library entries, ACF filenames and update defaults now consistently use the detected base app ID, so imported games appear in Steam under the right app ID/name.
+
 ## 2.7.0
 
 ### Fixed

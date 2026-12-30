@@ -234,10 +234,6 @@ def _bridge_run_local_import(bridge, app_id, lua_path, manifest_folder=''):
                     "app_id": app_id, "status": "Error: Could not find .lua file inside archive", "progress": 0
                 }))
                 return False
-            saved_dir = _Path.cwd() / "saved_lua"
-            saved_dir.mkdir(parents=True, exist_ok=True)
-            lua_install_file = saved_dir / f"{app_id}.lua"
-            lua_install_file.write_text(lua_text, encoding="utf-8")
         else:
             lua_text = lua_file.read_text(encoding="utf-8", errors="replace")
         parsed = parse_lua_contents(lua_text, lua_file)
@@ -246,7 +242,32 @@ def _bridge_run_local_import(bridge, app_id, lua_path, manifest_folder=''):
                 "app_id": app_id, "status": "Error: Failed to parse Lua", "progress": 0
             }))
             return False
-        _auto_update_was_registered = _bridge_auto_update_was_registered(bridge, app_id)
+        actual_app_id = str(parsed.app_id)
+        try:
+            saved_dir = _Path.cwd() / "saved_lua"
+            saved_dir.mkdir(parents=True, exist_ok=True)
+            lua_install_file = saved_dir / f"{actual_app_id}.lua"
+            lua_install_file.write_text(lua_text, encoding="utf-8")
+            if str(app_id) != actual_app_id:
+                try:
+                    (saved_dir / f"{app_id}.lua").unlink(missing_ok=True)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        try:
+            from sff.network.http_utils import get_game_name as _get_game_name
+            _gn = str(_get_game_name(actual_app_id) or "")
+        except Exception:
+            _gn = ""
+        try:
+            from sff.core.storage.vdf import pick_steam_library as _pick_lib
+            _picked = _pick_lib(steam_path, app_id=actual_app_id, game_name=_gn, active_library=bridge._active_library)
+            if _picked is not None:
+                dest = _picked
+        except Exception:
+            pass
+        _auto_update_was_registered = _bridge_auto_update_was_registered(bridge, actual_app_id)
 
         # Copy manifests from manifest_folder if provided
         if manifest_folder:
@@ -267,8 +288,8 @@ def _bridge_run_local_import(bridge, app_id, lua_path, manifest_folder=''):
         bridge.download_progress.emit(json.dumps({
             "app_id": app_id, "status": "Installing Lua to Steam", "progress": 30
         }))
-        install_lua_to_steam(steam_path, app_id, lua_install_file)
-        _bridge_apply_auto_update_default(bridge, app_id, _auto_update_was_registered)
+        install_lua_to_steam(steam_path, actual_app_id, lua_install_file)
+        _bridge_apply_auto_update_default(bridge, actual_app_id, _auto_update_was_registered)
 
         bridge.download_progress.emit(json.dumps({
             "app_id": app_id, "status": "Writing decryption keys", "progress": 40
@@ -281,13 +302,16 @@ def _bridge_run_local_import(bridge, app_id, lua_path, manifest_folder=''):
         if hasattr(bridge._ui, "app_list_man") and bridge._ui.app_list_man:
             bridge._ui.app_list_man.add_ids(parsed)
         elif sys.platform == "linux":
-            if hasattr(bridge._ui, "sls_man") and bridge._ui.sls_man:
-                bridge._ui.sls_man.add_ids(parsed)
+            try:
+                from sff.linux.slssteam import ensure_slssteam_registration, detect_steam_type, patch_slssteam_config
+                if not ensure_slssteam_registration(steam_path, parsed, ui=bridge._ui):
+                    return False
                 try:
-                    from sff.linux.slssteam import detect_steam_type, patch_slssteam_config
                     patch_slssteam_config(detect_steam_type(), lambda _: None)
                 except Exception:
                     pass
+            except Exception:
+                return False
 
         bridge.download_progress.emit(json.dumps({
             "app_id": app_id, "status": "Writing ACF", "progress": 70
@@ -300,7 +324,7 @@ def _bridge_run_local_import(bridge, app_id, lua_path, manifest_folder=''):
         bridge.download_progress.emit(json.dumps({
             "app_id": app_id, "status": "Registering library entry", "progress": 80
         }))
-        ensure_library_has_app(steam_path, dest, app_id)
+        ensure_library_has_app(steam_path, dest, actual_app_id)
 
         bridge.download_progress.emit(json.dumps({
             "app_id": app_id, "status": "Complete", "progress": 100
@@ -2010,37 +2034,39 @@ def _bridge_import_local_lua(bridge, app_id, lua_path, manifest_folder=''):
                 lua_text = read_lua_from_zip(lua_file, decode=True, depotcache=steam_path / "depotcache")
                 if not lua_text:
                     return (False, "Could not find .lua file inside archive")
-                saved_dir = _Path.cwd() / "saved_lua"
-                saved_dir.mkdir(parents=True, exist_ok=True)
-                lua_install_file = saved_dir / f"{app_id}.lua"
-                lua_install_file.write_text(lua_text, encoding="utf-8")
             else:
                 lua_text = lua_file.read_text(encoding="utf-8", errors="replace")
-                try:
-                    saved_dir = _Path.cwd() / "saved_lua"
-                    saved_dir.mkdir(parents=True, exist_ok=True)
-                    backup_file = saved_dir / f"{app_id}.lua"
-                    backup_file.write_text(lua_text, encoding="utf-8")
-                except Exception:
-                    pass
             parsed = parse_lua_contents(lua_text, lua_file)
             if not parsed:
                 return (False, "Failed to parse Lua")
+            actual_app_id = str(parsed.app_id)
+            try:
+                saved_dir = _Path.cwd() / "saved_lua"
+                saved_dir.mkdir(parents=True, exist_ok=True)
+                lua_install_file = saved_dir / f"{actual_app_id}.lua"
+                lua_install_file.write_text(lua_text, encoding="utf-8")
+                if str(app_id) != actual_app_id:
+                    try:
+                        (saved_dir / f"{app_id}.lua").unlink(missing_ok=True)
+                    except Exception:
+                        pass
+            except Exception:
+                pass
             try:
                 from sff.network.http_utils import get_game_name as _get_game_name
-                _game_name = str(_get_game_name(str(parsed.app_id)) or "")
+                _game_name = str(_get_game_name(actual_app_id) or "")
             except Exception:
                 _game_name = ""
             from sff.core.storage.vdf import pick_steam_library as _pick_lib
             dest = _pick_lib(
                 steam_path,
-                app_id=str(parsed.app_id),
+                app_id=actual_app_id,
                 game_name=_game_name,
                 active_library=bridge._active_library,
             )
             if dest is None:
                 return (False, "No Steam library selected.")
-            _auto_update_was_registered = _bridge_auto_update_was_registered(bridge, app_id)
+            _auto_update_was_registered = _bridge_auto_update_was_registered(bridge, actual_app_id)
 
             if manifest_folder:
                 import shutil as _shutil
@@ -2052,8 +2078,8 @@ def _bridge_import_local_lua(bridge, app_id, lua_path, manifest_folder=''):
                     _shutil.copy2(mf, staging / mf.name)
                     _shutil.copy2(mf, depotcache / mf.name)
 
-            install_lua_to_steam(steam_path, app_id, lua_install_file)
-            _bridge_apply_auto_update_default(bridge, app_id, _auto_update_was_registered)
+            install_lua_to_steam(steam_path, actual_app_id, lua_install_file)
+            _bridge_apply_auto_update_default(bridge, actual_app_id, _auto_update_was_registered)
             ConfigVDFWriter(steam_path).add_decryption_keys_to_config(parsed)
             if hasattr(bridge._ui, "app_list_man") and bridge._ui.app_list_man:
                 bridge._ui.app_list_man.add_ids(parsed)
@@ -2076,7 +2102,7 @@ def _bridge_import_local_lua(bridge, app_id, lua_path, manifest_folder=''):
             acf.write_acf(parsed)
             if hasattr(acf, "patch_workshop_acf"):
                 acf.patch_workshop_acf(parsed)
-            ensure_library_has_app(steam_path, dest, app_id)
+            ensure_library_has_app(steam_path, dest, actual_app_id)
             return (True, "Local Lua imported without API/DDMod")
         except Exception as exc:
             logger.exception("import_local_lua failed: %s", exc)

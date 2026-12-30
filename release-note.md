@@ -1,12 +1,7 @@
-## 2.7.0
+## 2.7.1
 
-Linux-focused maintenance release for CachyOS / 64-bit Steam.
+### Fixed
 
-### Highlights
-
-* **Fixed Linux game imports with SLSsteam** — new imports are registered in SLSsteam, manifests are staged in `depotcache`, depot keys are written to `config.vdf`, and the ACF is written to the correct Steam library.
-* **Fixed install-folder / ACF mismatches** — existing folders with different punctuation (for example `JOHN_GLEEP` vs `JOHN GLEEP`) are detected and reused, keeping Steam and DepotDownloader pointed at the real game files.
-* **Fixed SLSsteam + CloudRedirect local cloud sync** — `DisableCloud: no` is maintained, the `steam.sh` CloudRedirect preload survives setup repairs, and 64-bit CloudRedirect support syncs saves, achievements, and playtime through the configured local folder.
-* **Updated update checks** to this fork's releases.
-
-Full details are in `CHANGELOG.md`.
+* Fixed importing Lua/archive files whose keyed depots come before the main app line (e.g. `5279840.zip` -> **SCRAPSCRAP** now imports as app `5279840`, not depot `5279842`).
+* Local imports now consistently use the parsed base app ID for SLSsteam registration, saved Lua, Steam library entries, ACF files and update defaults.
+* Existing 2.7.0 Linux SLSsteam, ACF, library and local cloud-sync fixes are included.

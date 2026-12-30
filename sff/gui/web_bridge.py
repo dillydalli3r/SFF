@@ -915,10 +915,6 @@ class WebBridge(QObject):
                         "app_id": app_id, "status": "Error: Could not find .lua file inside archive", "progress": 0
                     }))
                     return False
-                saved_dir = _Path.cwd() / "saved_lua"
-                saved_dir.mkdir(parents=True, exist_ok=True)
-                lua_install_file = saved_dir / f"{app_id}.lua"
-                lua_install_file.write_text(lua_text, encoding="utf-8")
             else:
                 lua_text = lua_file.read_text(encoding="utf-8", errors="replace")
             parsed = parse_lua_contents(lua_text, lua_file)
@@ -927,27 +923,33 @@ class WebBridge(QObject):
                     "app_id": app_id, "status": "Error: Failed to parse Lua", "progress": 0
                 }))
                 return False
+            actual_app_id = str(parsed.app_id)
             try:
                 saved_dir = _Path.cwd() / "saved_lua"
                 saved_dir.mkdir(parents=True, exist_ok=True)
-                (saved_dir / f"{app_id}.lua").write_text(lua_text, encoding="utf-8")
-                lua_install_file = saved_dir / f"{app_id}.lua"
+                lua_install_file = saved_dir / f"{actual_app_id}.lua"
+                lua_install_file.write_text(lua_text, encoding="utf-8")
+                if str(app_id) != actual_app_id:
+                    try:
+                        (saved_dir / f"{app_id}.lua").unlink(missing_ok=True)
+                    except Exception:
+                        pass
             except Exception:
                 pass
             try:
                 from sff.network.http_utils import get_game_name as _get_game_name
-                _game_name = str(_get_game_name(str(parsed.app_id)) or "")
+                _game_name = str(_get_game_name(actual_app_id) or "")
             except Exception:
                 _game_name = ""
             self_game_name = _game_name
             from sff.core.storage.vdf import pick_steam_library as _pick_lib
             dest = _pick_lib(
                 steam_path,
-                app_id=str(parsed.app_id),
+                app_id=actual_app_id,
                 game_name=self_game_name,
                 active_library=self._active_library,
             )
-            _auto_update_was_registered = self._auto_update_was_registered(app_id)
+            _auto_update_was_registered = self._auto_update_was_registered(actual_app_id)
 
             # Copy manifests from manifest_folder if provided
             if manifest_folder:
@@ -968,8 +970,8 @@ class WebBridge(QObject):
             self.download_progress.emit(json.dumps({
                 "app_id": app_id, "status": "Installing Lua to Steam", "progress": 30
             }))
-            install_lua_to_steam(steam_path, app_id, lua_install_file)
-            self._apply_auto_update_default(app_id, _auto_update_was_registered)
+            install_lua_to_steam(steam_path, actual_app_id, lua_install_file)
+            self._apply_auto_update_default(actual_app_id, _auto_update_was_registered)
 
             self.download_progress.emit(json.dumps({
                 "app_id": app_id, "status": "Writing decryption keys", "progress": 40
@@ -1018,7 +1020,7 @@ class WebBridge(QObject):
             self.download_progress.emit(json.dumps({
                 "app_id": app_id, "status": "Registering library entry", "progress": 80
             }))
-            ensure_library_has_app(steam_path, dest, app_id)
+            ensure_library_has_app(steam_path, dest, actual_app_id)
 
             self.download_progress.emit(json.dumps({
                 "app_id": app_id, "status": "Complete", "progress": 100

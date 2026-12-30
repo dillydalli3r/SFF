@@ -70,21 +70,108 @@ _ADDTOKEN_REGEX = re.compile(
 )
 
 
+_ADDAPPID_LINE_REGEX = re.compile(
+    r"^\s*addappid\s*\(\s*(\d+)(?:\s*,\s*\d+\s*(?:,\s*[\"']([^\"']*)[\"']\s*)?)?\)",
+    flags=re.IGNORECASE,
+)
+
+
+def _pick_main_app_id(contents: str, manifest_ids: set[str]) -> str | None:
+    """Pick the real base app ID from a Lua script.
+
+    Many generated Lua files put a keyless depot/helper line first and the
+    actual game app last, e.g.:
+        addappid(5279842, 0, "key")
+        setManifestid(5279842, "...")
+        ...
+        addappid(5279840)
+    Older Hubcap files put the main app first with a ``-- MAIN APPLICATION``
+    comment and give depots their own ``setManifestid`` entries. Prefer the
+    explicit marker / non-depot id, then the unique unkeyed id, then fall back
+    to the first addappid line.
+    """
+    entries = []
+    prev_comment = ""
+    for raw_line in contents.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith("--"):
+            prev_comment = line[2:].strip()
+            continue
+        m = _ADDAPPID_LINE_REGEX.match(raw_line)
+        if not m:
+            # Keep comment context only for adjacent comments.
+            if not line.startswith("--"):
+                prev_comment = ""
+            continue
+        inline_comment = raw_line[m.end():]
+        if "--" in inline_comment:
+            inline_comment = inline_comment.split("--", 1)[1].strip()
+        else:
+            inline_comment = ""
+        key = m.group(2)
+        entries.append({
+            "id": m.group(1),
+            "has_key": key is not None and key != "",
+            "inline": inline_comment,
+            "prev": prev_comment,
+        })
+        prev_comment = ""
+
+    if not entries:
+        return None
+
+    # 1) Explicitly labelled main application comment.
+    for e in entries:
+        ctx = f"{e['prev']} {e['inline']}".lower()
+        if "main application" in ctx or "main app" in ctx:
+            return e["id"]
+
+    # 2) The one addappid ID that is not a manifest/depot entry.
+    non_manifest = list(dict.fromkeys(
+        e["id"] for e in entries if e["id"] not in manifest_ids
+    ))
+    if len(non_manifest) == 1:
+        return non_manifest[0]
+
+    # 3) Inline game-name comment (Hubcap writes "-- <Game Name>" on the main
+    #    app and "-- Depot ..." on depots).
+    labelled = []
+    for e in entries:
+        c = e["inline"].strip().lower()
+        if c and "depot" not in c and "dlc" not in c:
+            labelled.append(e["id"])
+    labelled = list(dict.fromkeys(labelled))
+    if len(labelled) == 1:
+        return labelled[0]
+
+    # 4) A keyless addappid line is usually the free/base app.
+    unkeyed = list(dict.fromkeys(e["id"] for e in entries if not e["has_key"]))
+    if len(unkeyed) == 1:
+        return unkeyed[0]
+
+    return entries[0]["id"]
+
+
 def parse_lua_contents(contents, path):
     """
     Parse Lua contents into LuaParsedInfo without prompts.
     Returns None if parsing fails (no app ID or no decryption keys).
     """
-    if not (any_addappid := _GENERAL_ADDAPPID_REGEX.search(contents)):
+    manifest_overrides = dict(_SETMANIFESTID_REGEX.findall(contents))
+    manifest_ids = set(manifest_overrides.keys())
+    app_id = _pick_main_app_id(contents, manifest_ids)
+    if not app_id:
         return None
-    app_id = any_addappid.group(1)
     ids_with_no_key = _DEPOT_NO_KEY_REGEX.findall(contents)
     depot_dec_key = _DEPOT_DEC_KEY_REGEX.findall(contents)
     if not depot_dec_key:
         return None
     depot_pairs = [DepotKeyPair(*x) for x in depot_dec_key]
-    depot_pairs.extend([DepotKeyPair(x, "") for x in ids_with_no_key])
-    manifest_overrides = dict(_SETMANIFESTID_REGEX.findall(contents))
+    depot_pairs.extend([
+        DepotKeyPair(x, "") for x in ids_with_no_key if str(x) != str(app_id)
+    ])
     token_overrides = dict(_ADDTOKEN_REGEX.findall(contents))
     return LuaParsedInfo(path, contents, app_id, depot_pairs, manifest_overrides, token_overrides)
 
