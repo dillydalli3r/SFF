@@ -109,6 +109,7 @@ def _copy_manifests_to_temp(steam_path: Path, manifests: dict) -> None:
     # Check both depotcache locations — SteaMidra syncs manifests to config/depotcache
     # on Linux, while steamapps/depotcache is the standard Windows location.
     depotcache_candidates = [
+        steam_path / "depotcache",
         steam_path / "steamapps" / "depotcache",
         steam_path / "config" / "depotcache",
     ]
@@ -380,6 +381,12 @@ def run_download(
                 KEYS_TMP.unlink(missing_ok=True)
             except Exception:
                 pass
+            if sys.platform.startswith("linux"):
+                try:
+                    from sff.linux.permissions import set_executable_permissions
+                    set_executable_permissions(download_dir, print_fn=print_fn)
+                except Exception as exc:
+                    logger.debug("set_executable_permissions failed: %s", exc)
             total_size = _calculate_dir_size(download_dir)
             print_fn(Fore.CYAN + f"Total size on disk: {total_size:,} bytes" + Style.RESET_ALL)
             return True, total_size
@@ -569,6 +576,13 @@ def run_download(
         KEYS_TMP.unlink(missing_ok=True)
     except Exception:
         pass
+
+    if all_ok and sys.platform.startswith("linux"):
+        try:
+            from sff.linux.permissions import set_executable_permissions
+            set_executable_permissions(download_dir, print_fn=print_fn)
+        except Exception as exc:
+            logger.debug("set_executable_permissions failed: %s", exc)
 
     size_on_disk = _calculate_dir_size(download_dir)
     print_fn(

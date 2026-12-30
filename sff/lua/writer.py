@@ -80,6 +80,9 @@ class ACFWriter:
         manifest_override: Optional[dict] = None,
         buildid: str = "0",
         size_on_disk: int = 0,
+        depot_sizes: Optional[dict] = None,
+        state_flags: str = "4",
+        game_name: Optional[str] = None,
     ):
         # On Windows, LumaCore manages app ownership — ACF writing is not needed
         # and can cause Steam to show "Purchase" on secondary accounts.
@@ -101,7 +104,7 @@ class ACFWriter:
             else:
                 do_write_acf = True
         if do_write_acf:
-            app_name = get_game_name(lua.app_id)
+            app_name = game_name or get_game_name(lua.app_id)
             app_id_str = str(lua.app_id)
             installdir = resolve_existing_installdir(self.steam_lib_path, app_id_str, app_name)
             manifest_map = _manifest_map_for_lua(lua, manifest_override)
@@ -121,6 +124,12 @@ class ACFWriter:
                 contents,
             ):
                 manifest_sizes[m.group(1)] = int(m.group(2))
+            if depot_sizes:
+                for _depot_id, _depot_size in depot_sizes.items():
+                    try:
+                        manifest_sizes[str(_depot_id)] = int(_depot_size)
+                    except (TypeError, ValueError):
+                        pass
             if str(buildid) in ("", "0", "None"):
                 bm = re.search(r"^\s*--\s*Build:\s*(\d+)", contents, re.MULTILINE)
                 if bm:
@@ -147,7 +156,7 @@ class ACFWriter:
                 "appid": app_id_str,
                 "Universe": "1",
                 "name": app_name,
-                "StateFlags": "4",
+                "StateFlags": str(state_flags),
                 "installdir": installdir,
                 "LastUpdated": str(int(time.time())),
                 "LastPlayed": "0",

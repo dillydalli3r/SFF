@@ -255,11 +255,17 @@ def _bridge_run_local_import(bridge, app_id, lua_path, manifest_folder=''):
                     pass
         except Exception:
             pass
+        app_info = {}
+        try:
+            from sff.gui.bulk_import import fetch_app_info_fast
+            app_info = fetch_app_info_fast(actual_app_id) or {}
+        except Exception:
+            app_info = {}
         try:
             from sff.network.http_utils import get_game_name as _get_game_name
-            _gn = str(_get_game_name(actual_app_id) or "")
+            _gn = str((app_info.get("common", {}) or {}).get("name") or _get_game_name(actual_app_id) or "")
         except Exception:
-            _gn = ""
+            _gn = str((app_info.get("common", {}) or {}).get("name") or "")
         try:
             from sff.core.storage.vdf import pick_steam_library as _pick_lib
             _picked = _pick_lib(steam_path, app_id=actual_app_id, game_name=_gn, active_library=bridge._active_library)
@@ -313,11 +319,37 @@ def _bridge_run_local_import(bridge, app_id, lua_path, manifest_folder=''):
             except Exception:
                 return False
 
+        dl_result = None
+        if sys.platform.startswith("linux"):
+            bridge.download_progress.emit(json.dumps({
+                "app_id": app_id, "status": "Downloading game files", "progress": 65
+            }))
+            try:
+                from sff.gui.bulk_import import download_lua_game_linux
+                dl_result = download_lua_game_linux(
+                    parsed, dest, steam_path,
+                    app_info=app_info, game_name=_gn,
+                    print_fn=lambda msg: logger.info("[download] %s", str(msg).strip()),
+                )
+            except Exception as exc:
+                logger.warning("local import download failed: %s", exc)
+                dl_result = None
+
         bridge.download_progress.emit(json.dumps({
             "app_id": app_id, "status": "Writing ACF", "progress": 70
         }))
         acf = ACFWriter(dest)
-        acf.write_acf(parsed)
+        acf_kwargs = {}
+        if dl_result is not None:
+            acf_kwargs = dict(
+                manifest_override=dl_result.get("manifests") or None,
+                buildid=dl_result.get("buildid") or "0",
+                size_on_disk=dl_result.get("size_on_disk") or 0,
+                depot_sizes=dl_result.get("depot_sizes") or None,
+                state_flags="4" if dl_result.get("ok") else "2",
+                game_name=dl_result.get("game_name") or _gn or None,
+            )
+        acf.write_acf(parsed, **acf_kwargs)
         if hasattr(acf, "patch_workshop_acf"):
             acf.patch_workshop_acf(parsed)
 
@@ -325,6 +357,14 @@ def _bridge_run_local_import(bridge, app_id, lua_path, manifest_folder=''):
             "app_id": app_id, "status": "Registering library entry", "progress": 80
         }))
         ensure_library_has_app(steam_path, dest, actual_app_id)
+
+        if dl_result is not None and not dl_result.get("ok"):
+            bridge.download_progress.emit(json.dumps({
+                "app_id": app_id,
+                "status": "Error: Game files failed to download (see log)",
+                "progress": 0,
+            }))
+            return False
 
         bridge.download_progress.emit(json.dumps({
             "app_id": app_id, "status": "Complete", "progress": 100
@@ -2052,11 +2092,17 @@ def _bridge_import_local_lua(bridge, app_id, lua_path, manifest_folder=''):
                         pass
             except Exception:
                 pass
+            app_info = {}
+            try:
+                from sff.gui.bulk_import import fetch_app_info_fast
+                app_info = fetch_app_info_fast(actual_app_id) or {}
+            except Exception:
+                app_info = {}
             try:
                 from sff.network.http_utils import get_game_name as _get_game_name
-                _game_name = str(_get_game_name(actual_app_id) or "")
+                _game_name = str((app_info.get("common", {}) or {}).get("name") or _get_game_name(actual_app_id) or "")
             except Exception:
-                _game_name = ""
+                _game_name = str((app_info.get("common", {}) or {}).get("name") or "")
             from sff.core.storage.vdf import pick_steam_library as _pick_lib
             dest = _pick_lib(
                 steam_path,
@@ -2098,11 +2144,35 @@ def _bridge_import_local_lua(bridge, app_id, lua_path, manifest_folder=''):
                         pass
                 except Exception as _sls_err:
                     return (False, f"SLSsteam registration failed: {_sls_err}")
+            dl_result = None
+            if sys.platform.startswith("linux"):
+                try:
+                    from sff.gui.bulk_import import download_lua_game_linux
+                    dl_result = download_lua_game_linux(
+                        parsed, dest, steam_path,
+                        app_info=app_info, game_name=_game_name,
+                        print_fn=lambda msg: logger.info("[download] %s", str(msg).strip()),
+                    )
+                except Exception as exc:
+                    logger.warning("local import download failed: %s", exc)
+                    dl_result = None
             acf = ACFWriter(dest)
-            acf.write_acf(parsed)
+            acf_kwargs = {}
+            if dl_result is not None:
+                acf_kwargs = dict(
+                    manifest_override=dl_result.get("manifests") or None,
+                    buildid=dl_result.get("buildid") or "0",
+                    size_on_disk=dl_result.get("size_on_disk") or 0,
+                    depot_sizes=dl_result.get("depot_sizes") or None,
+                    state_flags="4" if dl_result.get("ok") else "2",
+                    game_name=dl_result.get("game_name") or _game_name or None,
+                )
+            acf.write_acf(parsed, **acf_kwargs)
             if hasattr(acf, "patch_workshop_acf"):
                 acf.patch_workshop_acf(parsed)
             ensure_library_has_app(steam_path, dest, actual_app_id)
+            if dl_result is not None and not dl_result.get("ok"):
+                return (False, "Game files failed to download (see log)")
             return (True, "Local Lua imported without API/DDMod")
         except Exception as exc:
             logger.exception("import_local_lua failed: %s", exc)

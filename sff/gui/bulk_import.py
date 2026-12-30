@@ -191,6 +191,174 @@ def dedupe_against_in_flight(
     return unique, duplicates
 
 
+def fetch_app_info_fast(app_id: str) -> dict:
+    """Fetch app metadata (name/depots/branches) without blocking the GUI.
+
+    Prefers the SteamCMD HTTP mirror (fast, no login), then falls back to the
+    session provider if available.
+    """
+    try:
+        from sff.network.steam_client import fetch_app_info_http
+        payload = fetch_app_info_http(str(app_id))
+        if isinstance(payload, dict) and payload:
+            return payload
+    except Exception as exc:
+        logger.debug("fetch_app_info_fast http failed for %s: %s", app_id, exc)
+    try:
+        from sff.network.steam_client import create_provider_for_current_thread
+        provider = create_provider_for_current_thread()
+        info = provider.get_single_app_info(int(app_id), quick=True)
+        if isinstance(info, dict):
+            return info
+    except Exception as exc:
+        logger.debug("fetch_app_info_fast provider failed for %s: %s", app_id, exc)
+    return {}
+
+
+def download_lua_game_linux(parsed, lib_path, steam_path, *, app_info=None,
+                            game_name=None, print_fn=None) -> dict:
+    """Download Linux depots for a parsed local Lua/manifest bundle.
+
+    Uses the bundled native CDN downloader (and DepotDownloaderMod fallback),
+    selecting only depots matching the host OS. Returns the metadata needed to
+    write a truthful ACF after download.
+    """
+    out = {
+        "ok": False,
+        "size_on_disk": 0,
+        "selected_depots": [],
+        "buildid": "0",
+        "depot_sizes": {},
+        "manifests": {},
+        "installdir": "",
+        "game_name": str(game_name or ""),
+    }
+    log = print_fn or (lambda *a, **k: None)
+    try:
+        from sff.downloads.depot_downloader import run_download, filter_depots_by_os
+    except Exception as exc:
+        logger.warning("Linux downloader unavailable: %s", exc)
+        return out
+    try:
+        if parsed is None or not getattr(parsed, "depots", None):
+            return out
+        appid = str(parsed.app_id)
+        if not app_info:
+            app_info = fetch_app_info_fast(appid)
+        name = str(game_name or (app_info.get("common", {}) or {}).get("name") or "")
+        if not name:
+            try:
+                from sff.network.http_utils import get_game_name
+                name = str(get_game_name(appid) or "")
+            except Exception:
+                name = ""
+        if not name:
+            name = f"App {appid}"
+        out["game_name"] = name
+
+        keyed = {
+            str(dp.depot_id): {"key": dp.decryption_key}
+            for dp in parsed.depots
+            if getattr(dp, "decryption_key", "")
+        }
+        if not keyed:
+            return out
+        depots_meta = app_info.get("depots", {}) if isinstance(app_info, dict) else {}
+        if not isinstance(depots_meta, dict):
+            depots_meta = {}
+        selected = filter_depots_by_os(list(keyed.keys()), app_info or {}, print_fn=log, os_name="linux")
+        if not selected:
+            selected = list(keyed.keys())
+        out["selected_depots"] = selected
+
+        manifests_all = dict(getattr(parsed, "manifest_overrides", {}) or {})
+        staging = None
+        try:
+            from sff.core.utils import manifests_staging_dir
+            staging = manifests_staging_dir()
+            if staging.exists():
+                for f in staging.glob("*.manifest"):
+                    parts = f.stem.split("_", 1)
+                    if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+                        manifests_all.setdefault(parts[0], parts[1])
+        except Exception:
+            pass
+        manifests_selected = {d: manifests_all[d] for d in selected if d in manifests_all}
+        out["manifests"] = manifests_selected
+
+        buildid = "0"
+        try:
+            b = ((depots_meta.get("branches") or {}).get("public") or {}).get("buildid")
+            if b:
+                buildid = str(b)
+        except Exception:
+            pass
+        out["buildid"] = buildid
+
+        from sff.core.storage.vdf import resolve_existing_installdir
+        installdir = resolve_existing_installdir(lib_path, appid, name)
+        out["installdir"] = installdir
+
+        for did in selected:
+            try:
+                meta = depots_meta.get(did, {}) or {}
+                pub = ((meta.get("manifests") or {}).get("public") or {})
+                sz = pub.get("size") if isinstance(pub, dict) else None
+            except Exception:
+                sz = None
+            if str(sz).isdigit():
+                out["depot_sizes"][did] = int(sz)
+
+        game_data = {
+            "appid": appid,
+            "game_name": name,
+            "installdir": installdir,
+            "buildid": buildid,
+            "depots": keyed,
+            "manifests": manifests_selected,
+        }
+        ok, size_on_disk = run_download(
+            game_data, selected, lib_path, steam_path,
+            print_fn=log, os_name="linux",
+        )
+        out["ok"] = bool(ok)
+        out["size_on_disk"] = int(size_on_disk or 0)
+
+        # Ensure manifests exist in all depotcache locations Steam/SLSsteam read.
+        if manifests_selected:
+            try:
+                import shutil as _shutil
+                src_dir = Path(steam_path) / "depotcache"
+                dirs = [
+                    Path(steam_path) / "depotcache",
+                    Path(lib_path) / "depotcache",
+                    Path(steam_path) / "steamapps" / "depotcache",
+                    Path(steam_path) / "config" / "depotcache",
+                ]
+                for did, mid in manifests_selected.items():
+                    fname = f"{did}_{mid}.manifest"
+                    candidates = [src_dir / fname]
+                    if staging is not None:
+                        candidates.insert(0, staging / fname)
+                    for dst_dir in dirs:
+                        dst_dir.mkdir(parents=True, exist_ok=True)
+                        if (dst_dir / fname).exists():
+                            continue
+                        for src in candidates:
+                            try:
+                                if src.exists():
+                                    _shutil.copy2(src, dst_dir / fname)
+                                    break
+                            except Exception:
+                                pass
+            except Exception:
+                pass
+        return out
+    except Exception as exc:
+        logger.exception("download_lua_game_linux failed: %s", exc)
+        return out
+
+
 class BulkImportQueue:
     """Sequential drain over a thread-safe FIFO of validated files.
 
@@ -371,9 +539,13 @@ class BulkImportQueue:
             )
 
         game_name = ""
+        app_info = {}
         try:
-            from sff.network.http_utils import get_game_name
-            game_name = str(get_game_name(app_id) or "")
+            app_info = fetch_app_info_fast(app_id) or {}
+            game_name = str((app_info.get("common", {}) or {}).get("name") or "")
+            if not game_name:
+                from sff.network.http_utils import get_game_name
+                game_name = str(get_game_name(app_id) or "")
         except Exception:
             game_name = ""
 
@@ -480,11 +652,38 @@ class BulkImportQueue:
         except Exception:
             logger.debug("saved_lua backup failed", exc_info=True)
 
+        # Linux: fetch the actual game depots through the native CDN
+        # downloader / DDMod so a local-Lua import is really installed, not
+        # just a library entry with no files.
+        dl_result = None
+        if sys.platform.startswith("linux"):
+            self._emit_progress(item, "Downloading game files")
+            try:
+                dl_result = download_lua_game_linux(
+                    parsed, lib_path, steam_path,
+                    app_info=app_info,
+                    game_name=game_name,
+                    print_fn=lambda msg: logger.info("[download] %s", str(msg).strip()),
+                )
+            except Exception as exc:
+                logger.warning("Linux download failed for %s: %s", app_id, exc)
+                dl_result = None
+
         # Shared ACF + library entry steps run on every platform.
         self._emit_progress(item, "Writing ACF")
         acf = ACFWriter(lib_path)
+        acf_kwargs = {}
+        if dl_result is not None:
+            acf_kwargs = dict(
+                manifest_override=dl_result.get("manifests") or None,
+                buildid=dl_result.get("buildid") or "0",
+                size_on_disk=dl_result.get("size_on_disk") or 0,
+                depot_sizes=dl_result.get("depot_sizes") or None,
+                state_flags="4" if dl_result.get("ok") else "2",
+                game_name=dl_result.get("game_name") or game_name or None,
+            )
         try:
-            acf.write_acf(parsed)
+            acf.write_acf(parsed, **acf_kwargs)
         except Exception as exc:
             logger.warning("ACFWriter.write_acf failed: %s", exc)
             result.ok = False
@@ -506,6 +705,12 @@ class BulkImportQueue:
             result.ok = False
             result.failing_step = "ensure_library_has_app"
             result.reason = str(exc)
+            return result
+
+        if dl_result is not None and not dl_result.get("ok"):
+            result.ok = False
+            result.failing_step = "download"
+            result.reason = "Game files failed to download (see log for details)"
             return result
 
         return result

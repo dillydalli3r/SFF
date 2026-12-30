@@ -1,7 +1,9 @@
-## 2.7.1
+## 2.7.2
 
 ### Fixed
 
-* Fixed importing Lua/archive files whose keyed depots come before the main app line (e.g. `5279840.zip` -> **SCRAPSCRAP** now imports as app `5279840`, not depot `5279842`).
-* Local imports now consistently use the parsed base app ID for SLSsteam registration, saved Lua, Steam library entries, ACF files and update defaults.
-* Existing 2.7.0 Linux SLSsteam, ACF, library and local cloud-sync fixes are included.
+* **Linux local imports now download the game** using the bundled native Steam CDN downloader (with DepotDownloaderMod fallback) and select the correct Linux depots (skipping Windows/macOS depots).
+* **ACF is written from the real download result** — selected Linux depot manifests, depot sizes, build ID and actual size on disk; incomplete downloads are marked Update Required instead of falsely Fully Installed.
+* Local manifests are also discovered from Steam's `depotcache/` folder.
+* Linux downloads restore executable permissions on launchers/scripts after install so imported games actually start.
+* Includes all 2.7.0 Linux SLSsteam/ACF/library/cloud-sync fixes and 2.7.1 Lua base-app-ID fix.

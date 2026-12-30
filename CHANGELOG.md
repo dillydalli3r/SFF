@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.7.2
+
+### Fixed
+
+- **Linux local imports now actually download game files** — local Lua/archive imports on Linux run the native Steam CDN downloader (with DepotDownloaderMod fallback), selecting the Linux depot(s) and skipping Windows/macOS depots, before writing the ACF. Imported games no longer stop at an empty library entry.
+- **ACF reflects the downloaded install** — writes the selected Linux depot manifests, accurate depot sizes, resolved build ID, actual SizeOnDisk, and correct installed state; failed downloads are marked as requiring update instead of falsely appearing fully installed.
+- **Manifest lookup hardening** — depot downloader also checks Steam's root `depotcache/` folder for local manifests.
+- **Executable permissions restored after download** — Linux native and DepotDownloaderMod downloads now run SteaMidra's executable permission pass so downloaded games (and their launchers/scripts) can actually start.
+
 ## 2.7.1
 
 ### Fixed
