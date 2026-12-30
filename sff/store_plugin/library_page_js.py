@@ -228,18 +228,31 @@ LIBRARY_PAGE_JS = r"""
 
   function buildTooltip(status) {
     var lines = [];
-    if (status && status.dlc && status.dlc.entries) {
-      var missing = status.dlc.entries.filter(function (e) { return !e.added; });
-      if (missing.length) {
-        lines.push('Missing DLC: ' + missing.map(function (e) {
-          return e.name + ' (' + e.app_id + ')';
-        }).join(', '));
-      }
-      var added = status.dlc.entries.filter(function (e) { return e.added; });
-      if (added.length) {
-        lines.push('Added DLC: ' + added.map(function (e) {
-          return e.name + ' (' + e.app_id + ')' + (e.lua_path ? ' — ' + e.lua_path : '');
-        }).join(', '));
+    if (status && status.dlc) {
+      var dlc = status.dlc;
+      if (dlc.entries && dlc.entries.length) {
+        var missing = dlc.entries.filter(function (e) { return !e.added; });
+        if (missing.length) {
+          lines.push('Missing: ' + missing.map(function (e) {
+            return e.name + ' (' + e.app_id + ')';
+          }).join(', '));
+        }
+        var added = dlc.entries.filter(function (e) { return e.added; });
+        if (added.length) {
+          var dCount = added.filter(function (e) { return !e.is_music && e.type !== 'music'; }).length;
+          var mCount = added.length - dCount;
+          var summaryBits = [];
+          if (dCount) summaryBits.push(dCount + ' DLC');
+          if (mCount) summaryBits.push(mCount + ' soundtrack' + (mCount === 1 ? '' : 's'));
+          lines.push(
+            'Added content: ' + added.length + '/' + (dlc.total || added.length) +
+            (summaryBits.length ? ' (' + summaryBits.join(' · ') + ')' : '')
+          );
+          lines.push(added.map(function (e) {
+            return (e.is_music || e.type === 'music' ? '♪ ' : '') +
+              e.name + ' (' + e.app_id + ')' + (e.lua_path ? ' — ' + e.lua_path : '');
+          }).join(', '));
+        }
       }
     }
     var ps = providerShort(status);
@@ -331,7 +344,7 @@ LIBRARY_PAGE_JS = r"""
       label = 'Add DLC Via SteaMidra (' + dlc.missing_count + ')';
       cls = 'steamidra-dlc-btn steamidra-dlc-primary';
     } else {
-      label = 'DLC Added ✓';
+      label = 'DLC Added ✓ (' + (dlc.total || 0) + ')';
       cls = 'steamidra-dlc-btn steamidra-dlc-ok';
     }
     if (labelEl) labelEl.textContent = label;

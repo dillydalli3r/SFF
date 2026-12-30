@@ -1,3 +1,9 @@
+## 2.8.2
+
+### Fixed / Improved
+
+* **DLC vs soundtrack counts are now explicit** — Steam classes soundtrack apps as `music` rather than `dlc`, so Risk of Rain 2 shows "Manage My 4 DLC" in Steam while all 7 store entries (4 DLC expansions + 3 soundtracks) are actually added. SteaMidra now resolves each entry's store type, shows the breakdown (`7 total · 4 DLC · 3 soundtracks`), labels the done button with the total added count, and lists soundtrack entries distinctly in Lua Manager and tooltips.
+
 ## 2.8.1
 
 ### Fixed

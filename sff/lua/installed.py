@@ -525,9 +525,22 @@ def list_managed_luas(steam_path=None) -> list[dict]:
                     c_name = ""
             if not c_name:
                 c_name = f"DLC {cid}"
+            c_type = ""
+            if _dlc_state is not None:
+                try:
+                    c_type = str(_dlc_state.get_dlc_type(cid) or "")
+                except Exception:
+                    c_type = ""
+            c_is_music = (
+                c_type == "music"
+                or "soundtrack" in c_name.lower()
+                or " ost" in c_name.lower()
+            )
             dlc_entries.append({
                 "app_id": cid,
                 "name": c_name,
+                "type": c_type or ("music" if c_is_music else "dlc"),
+                "is_music": c_is_music,
                 "lua_path": clua_paths[0] if clua_paths else "",
                 "lua_paths": clua_paths,
                 "lua_files": [Path(p).name for p in clua_paths],
@@ -542,9 +555,19 @@ def list_managed_luas(steam_path=None) -> list[dict]:
             for cid, parent in reverse_dlc_parent.items():
                 if str(parent) == str(app_id) and cid in records:
                     c_rec = records[cid]
+                    cname = c_rec.get("name") or f"DLC {cid}"
+                    ctype = ""
+                    if _dlc_state is not None:
+                        try:
+                            ctype = str(_dlc_state.get_dlc_type(cid) or "")
+                        except Exception:
+                            ctype = ""
+                    cis_music = ctype == "music" or "soundtrack" in cname.lower() or " ost" in cname.lower()
                     dlc_entries.append({
                         "app_id": cid,
-                        "name": c_rec.get("name") or f"DLC {cid}",
+                        "name": cname,
+                        "type": ctype or ("music" if cis_music else "dlc"),
+                        "is_music": cis_music,
                         "lua_path": c_rec.get("lua_path") or "",
                         "lua_paths": list(c_rec.get("files") or []),
                         "lua_files": [Path(p).name for p in (c_rec.get("files") or [])],

@@ -270,8 +270,12 @@ STORE_PAGE_JS = r"""
       lines.push('Fallback order: ' + st.provider_order.map(providerLabel).join(' → '));
     }
     if (st.dlc && !st.dlc.deferred && st.dlc.total) {
+      var bits = [];
+      if (st.dlc.dlc_count) bits.push(st.dlc.dlc_count + ' DLC');
+      if (st.dlc.music_count) bits.push(st.dlc.music_count + ' soundtrack' + (st.dlc.music_count === 1 ? '' : 's'));
       lines.push(
-        'DLC: ' + (st.dlc.added_count || 0) + '/' + st.dlc.total + ' added' +
+        'Store content: ' + (st.dlc.added_count || 0) + '/' + st.dlc.total + ' added' +
+        (bits.length ? ' (' + bits.join(' · ') + ')' : '') +
         (st.dlc.missing_count ? ' · ' + st.dlc.missing_count + ' missing' : '')
       );
     }
@@ -379,9 +383,14 @@ STORE_PAGE_JS = r"""
     } else if (inLib && missingDlc > 0) {
       buttonEl.title = 'Add the ' + missingDlc + ' missing DLC via SteaMidra (does not re-download the base game).';
     } else if (inLib) {
-      buttonEl.title = 'Already in your Steam library. Click to re-download or repair via SteaMidra.';
+      var dlcNote = '';
+      if (status && status.dlc && !status.dlc.deferred && status.dlc.total) {
+        dlcNote = ' Store content added: ' + (status.dlc.added_count || 0) + '/' + status.dlc.total + '.';
+      }
+      buttonEl.title = 'Already in your Steam library.' + dlcNote +
+        ' Click to re-download or repair via SteaMidra.';
     } else {
-      buttonEl.title = 'Add this game (with all DLC) to your Steam library using SteaMidra (Hubcap/Ryuu with automatic fallback).';
+      buttonEl.title = 'Add this game (with all DLC and soundtracks) to your Steam library using SteaMidra (Hubcap/Ryuu with automatic fallback).';
     }
 
     var summary = computeProviderSummary(status);
@@ -395,6 +404,9 @@ STORE_PAGE_JS = r"""
       subText = lastError || (j && j.message) || 'Download failed';
       subCls = 'steamidra-sub steamidra-sub-err';
     } else if (inLib) {
+      if (status && status.dlc && !status.dlc.deferred && status.dlc.total) {
+        subText = (status.dlc.added_count || 0) + '/' + status.dlc.total + ' content added · ' + subText;
+      }
       subCls = 'steamidra-sub steamidra-sub-ok';
     }
     if (statusEl) {

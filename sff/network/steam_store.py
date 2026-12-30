@@ -76,7 +76,7 @@ def get_app_details_from_store(app_id):
     if not isinstance(dlc, list):
         dlc = []
     dlc_ids = [int(x) for x in dlc if isinstance(x, (int, str)) and str(x).isdigit()]
-    return {"name": name, "dlc": dlc_ids}
+    return {"name": name, "type": str(inner.get("type") or ""), "dlc": dlc_ids}
 
 
 def get_dlc_list_from_store(base_id):

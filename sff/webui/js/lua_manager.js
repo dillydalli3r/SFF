@@ -49,8 +49,12 @@ window.LuaManager = (function () {
     function _renderDlcEntries(it) {
         var entries = it.dlc_entries || [];
         if (!entries.length) return '';
+        var dlcCount = 0;
+        var musicCount = 0;
         var rows = entries.map(function (e) {
             var paths = e.lua_paths || [];
+            var isMusic = e.is_music || e.type === 'music' || /soundtrack/i.test(e.name || '');
+            if (isMusic) musicCount++; else dlcCount++;
             var luaHtml = '';
             if (paths.length) {
                 luaHtml = paths.map(function (p) {
@@ -63,16 +67,23 @@ window.LuaManager = (function () {
                 luaHtml = '<span class="lua-dlc-lua lua-dlc-lua-missing" title="No Lua file references this DLC">no Lua</span>';
             }
             var extra = '';
+            if (isMusic) extra += ' · soundtrack';
             if (e.in_slssteam) extra += ' · SLSsteam';
             if (e.installed) extra += ' · installed';
             return '<div class="lua-dlc-row">'
-                + '<span class="lua-dlc-name">' + _escape(e.name || ('DLC ' + e.app_id)) + '</span>'
+                + '<span class="lua-dlc-name">' + (isMusic ? '♪ ' : '') + _escape(e.name || ('DLC ' + e.app_id)) + '</span>'
                 + '<span class="lua-dlc-id">App ' + _escape(e.app_id) + extra + '</span>'
                 + luaHtml
                 + '</div>';
         }).join('');
+        var bits = [];
+        if (dlcCount) bits.push(dlcCount + ' DLC');
+        if (musicCount) bits.push(musicCount + ' soundtrack' + (musicCount === 1 ? '' : 's'));
+        var summary = bits.length ? ' (' + bits.join(' · ') + ')' : '';
+        var title = (musicCount ? 'Content' : 'DLC') + ' added / referenced via SteaMidra — '
+            + entries.length + ' entr' + (entries.length === 1 ? 'y' : 'ies') + summary;
         return '<div class="lua-dlc-list">'
-            + '<div class="lua-dlc-title">DLC added / referenced via SteaMidra — ' + entries.length + ' entr' + (entries.length === 1 ? 'y' : 'ies') + '</div>'
+            + '<div class="lua-dlc-title">' + _escape(title) + '</div>'
             + rows
             + '</div>';
     }
@@ -223,7 +234,7 @@ window.LuaManager = (function () {
         Bridge.call('resolve_dlc_names', JSON.stringify(ids));
     }
 
-    function _applyDlcNames(names) {
+    function _applyDlcNames(names, types) {
         var changed = false;
         _items.forEach(function (it) {
             (it.dlc_entries || []).forEach(function (e) {
@@ -231,6 +242,14 @@ window.LuaManager = (function () {
                     var newName = String(names[String(e.app_id)]);
                     if (newName && newName !== e.name) {
                         e.name = newName;
+                        changed = true;
+                    }
+                }
+                if (types && types[String(e.app_id)]) {
+                    var nt = String(types[String(e.app_id)]);
+                    if (nt && nt !== e.type) {
+                        e.type = nt;
+                        e.is_music = (nt === 'music');
                         changed = true;
                     }
                 }
@@ -426,7 +445,7 @@ window.LuaManager = (function () {
                         refresh();
                     }
                     if (data.task === 'dlc_names') {
-                        _applyDlcNames(data.names || {});
+                        _applyDlcNames(data.names || {}, data.types || {});
                     }
                     if (data.task === 'provider_search') {
                         _searchBusy = false;

@@ -1591,9 +1591,10 @@ def _bridge_resolve_dlc_names(bridge, ids_json):
                 ids = [str(x) for x in data]
         except Exception:
             ids = []
-        from sff.store_plugin.dlc_state import resolve_dlc_names
-        names = resolve_dlc_names(ids)
-        return {"ok": True, "names": names}
+        from sff.store_plugin import dlc_state
+        names = dlc_state.resolve_dlc_names(ids)
+        types = {aid: dlc_state.get_dlc_type(aid) for aid in ids}
+        return {"ok": True, "names": names, "types": types}
 
     def _on_done(result):
         result = result or {"ok": False, "names": {}}

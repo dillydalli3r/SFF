@@ -36,6 +36,7 @@ _STORE_DLC_CACHE: dict[str, tuple[float, list[int]]] = {}
 _STORE_DLC_LOCK = threading.Lock()
 _STORE_DLC_TTL = 600.0
 _DLC_NAME_CACHE: dict[str, str] = {}
+_DLC_TYPE_CACHE: dict[str, str] = {}
 _DLC_NAME_LOCK = threading.Lock()
 
 
@@ -347,8 +348,17 @@ def get_dlc_name(app_id: str) -> str:
     return name
 
 
+def get_dlc_type(app_id: str) -> str:
+    aid = str(app_id or "").strip()
+    if not aid:
+        return ""
+    with _DLC_NAME_LOCK:
+        cached = _DLC_TYPE_CACHE.get(aid)
+    return cached or ""
+
+
 def resolve_dlc_names(app_ids, *, timeout: float = 5.0) -> dict[str, str]:
-    """Resolve friendly DLC names via the Steam store (short timeout) and cache them."""
+    """Resolve friendly DLC names/types via the Steam store and cache them."""
     ids = []
     for raw in app_ids or []:
         aid = str(raw or "").strip()
@@ -358,14 +368,15 @@ def resolve_dlc_names(app_ids, *, timeout: float = 5.0) -> dict[str, str]:
     missing: list[str] = []
     for aid in ids:
         name = get_dlc_name(aid)
+        dtype = get_dlc_type(aid)
         if name:
             out[aid] = name
-        else:
+        if not name or not dtype:
             missing.append(aid)
     if not missing:
         return out
 
-    def _fetch_one(aid: str) -> tuple[str, str]:
+    def _fetch_one(aid: str) -> tuple[str, str, str]:
         try:
             import httpx
 
@@ -376,24 +387,32 @@ def resolve_dlc_names(app_ids, *, timeout: float = 5.0) -> dict[str, str]:
                 follow_redirects=True,
             )
             if resp.status_code != 200:
-                return aid, ""
+                return aid, "", ""
             data = resp.json() or {}
             entry = data.get(aid)
             if isinstance(entry, dict) and entry.get("success"):
-                return aid, str(((entry.get("data") or {}).get("name")) or "").strip()
+                inner = entry.get("data") or {}
+                return (
+                    aid,
+                    str(inner.get("name") or "").strip(),
+                    str(inner.get("type") or "").strip().lower(),
+                )
         except Exception:
             pass
-        return aid, ""
+        return aid, "", ""
 
     try:
         from concurrent.futures import ThreadPoolExecutor
 
         with ThreadPoolExecutor(max_workers=min(4, max(1, len(missing)))) as pool:
-            for aid, name in pool.map(_fetch_one, missing):
+            for aid, name, dtype in pool.map(_fetch_one, missing):
                 if name:
                     with _DLC_NAME_LOCK:
                         _DLC_NAME_CACHE[aid] = name
                     out[aid] = name
+                if dtype:
+                    with _DLC_NAME_LOCK:
+                        _DLC_TYPE_CACHE[aid] = dtype
     except Exception as exc:
         logger.debug("resolve_dlc_names failed: %s", exc)
     return out
@@ -453,6 +472,11 @@ def get_dlc_status(
 
     local_ids = get_local_registered_ids(steam_path, data_dir=data_dir)
     addappid_info = get_lua_addappid_info(steam_path)
+    # Populate friendly names and store types (dlc vs music/soundtrack).
+    try:
+        resolve_dlc_names([str(x) for x in dlc_ids])
+    except Exception:
+        pass
     missing: list[str] = []
     entries: list[dict[str, Any]] = []
     for did in dlc_ids:
@@ -465,21 +489,30 @@ def get_dlc_status(
         if not added:
             missing.append(sid)
         name = get_dlc_name(sid)
+        dtype = get_dlc_type(sid)
+        display_name = name or f"DLC {sid}"
+        is_music = dtype == "music" or "soundtrack" in display_name.lower() or " ost" in display_name.lower()
         entries.append(
             {
                 "app_id": sid,
-                "name": name or f"DLC {sid}",
+                "name": display_name,
+                "type": dtype or ("music" if is_music else "dlc"),
+                "is_music": bool(is_music),
                 "added": added,
                 "lua_paths": lua_paths,
                 "lua_path": lua_paths[0] if lua_paths else "",
             }
         )
 
+    dlc_count = sum(1 for e in entries if not e.get("is_music"))
+    music_count = sum(1 for e in entries if e.get("is_music"))
     return {
         "ok": True,
         "appid": app_id,
         "source": source,
         "total": len(dlc_ids),
+        "dlc_count": dlc_count,
+        "music_count": music_count,
         "dlc_ids": [str(x) for x in dlc_ids],
         "missing_ids": missing,
         "missing_count": len(missing),
