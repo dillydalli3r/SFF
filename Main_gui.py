@@ -234,15 +234,31 @@ def main():
         if arg in ("-f", "--file") and i + 1 < len(sys.argv):
             _pending_file = sys.argv[i + 1]
             break
+    _start_minimized = any(
+        arg in ("--tray", "--minimized", "--start-minimized")
+        for arg in sys.argv[1:]
+    )
 
     app = QApplication(sys.argv)
     app.setApplicationName("SteaMidra")
     app.setApplicationDisplayName("SteaMidra")
 
+    # Keep the per-user autostart entry in sync with the saved preference
+    # (also refreshes the AppImage path after an app update).
+    try:
+        from sff.autostart import sync_autostart
+        sync_autostart(get_setting(Settings.LAUNCH_ON_BOOT))
+    except Exception as _autostart_exc:
+        logger.debug("Autostart sync skipped: %s", _autostart_exc)
+
     from sff.single_instance import SingleInstanceGuard
     _guard = SingleInstanceGuard()
     if _pending_file:
         if _guard.try_activate_existing(f"FILE:{_pending_file}"):
+            sys.exit(0)
+    elif _start_minimized:
+        # A tray/autostart launch must not pop open an existing hidden window.
+        if _guard.try_activate_existing("PING"):
             sys.exit(0)
     elif _guard.try_activate_existing():
         sys.exit(0)
@@ -383,19 +399,26 @@ def main():
     window = SFFMainWindow(ui, steam_path)
     if not _app_icon.isNull():
         window.setWindowIcon(_app_icon)
-    window.show()
-
-    if _pending_file:
-        try:
-            ui.process_lua_full(Path(_pending_file))
-        except Exception:
-            pass
 
     from sff.ui.tray_icon import TrayIcon
     tray = TrayIcon(parent=app)
     tray.setup(_app_icon if not _app_icon.isNull() else app.windowIcon())
     window.set_tray(tray)
     app._tray = tray
+
+    def _show_main_window():
+        try:
+            from PyQt6.QtCore import Qt as _Qt
+            window.setWindowState(
+                (window.windowState() & ~_Qt.WindowState.WindowMinimized)
+                | _Qt.WindowState.WindowActive
+            )
+        except Exception:
+            pass
+        window.show()
+        window.showNormal()
+        window.activateWindow()
+        window.raise_()
 
     # Explorer can crash and re-broadcast TaskbarCreated; Qt does not
     # deliver that broadcast to widgets, so the icon stays gone until
@@ -433,8 +456,7 @@ def main():
         app.installNativeEventFilter(_taskbar_filter)
         # Strong ref so Qt does not GC the filter.
         app._taskbar_filter = _taskbar_filter
-    tray.show_requested.connect(window.showNormal)
-    tray.show_requested.connect(window.activateWindow)
+    tray.show_requested.connect(_show_main_window)
     tray.exit_requested.connect(app.quit)
     tray.exit_requested.connect(window.force_quit)
 
@@ -457,16 +479,28 @@ def main():
         # Hold a strong ref so Qt does not GC the action.
         app._tray_quit_action = _quit_action
 
+    # Boot-to-tray launch: keep the window hidden until the user opens it
+    # from the tray (or launches a second instance). If no tray is available
+    # we fall back to showing the window so the app is not invisible.
+    _start_hidden = bool(
+        _start_minimized and not _pending_file and tray.is_available
+    )
+    window._started_minimized = _start_hidden
+    if not _start_hidden:
+        window.show()
+
+    if _pending_file:
+        try:
+            ui.process_lua_full(Path(_pending_file))
+        except Exception:
+            pass
+
     def _on_show_from_second_instance():
-        window.showNormal()
-        window.activateWindow()
-        window.raise_()
+        _show_main_window()
 
     def _on_file_from_second_instance(path_str):
         try:
-            window.showNormal()
-            window.activateWindow()
-            window.raise_()
+            _show_main_window()
             ui.process_lua_full(Path(path_str))
         except Exception:
             pass
@@ -527,6 +561,8 @@ def main():
     from PyQt6.QtCore import QTimer
 
     def _maybe_self_update():
+        if _start_hidden:
+            return
         try:
             auto = get_setting(Settings.AUTO_UPDATE_CHECK)
             # Default ON: only the explicit False / "False" disables it.

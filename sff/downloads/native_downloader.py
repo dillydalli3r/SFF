@@ -340,6 +340,7 @@ def download_depot(
     steam_path: Path | str | None = None,
     manifest_bytes: bytes | None = None,
     manifest_path: Path | str | None = None,
+    progress_cb: Callable | None = None,
 ) -> tuple[bool, int]:
     """Download one Steam depot directly from CDN (no .NET).
 
@@ -473,29 +474,81 @@ def download_depot(
                              chunk.get("cb_original", 0), file_path))
 
     # ── Pre-verify: SHA1-check existing chunks ───────────
+    # Group chunks by file and verify in parallel: opening each file once
+    # and using a few workers turns a multi-second re-add/import hash pass
+    # over a large game into ~1s instead of thousands of seek/open calls.
     verified_sha: set[str] = set()
-    for sha, offset, cb_original, fpath in all_flat:
-        try:
-            if not fpath.exists():
+    try:
+        from collections import defaultdict as _defaultdict
+        _by_file: dict[Path, list[tuple[str, int, int]]] = _defaultdict(list)
+        for sha, offset, cb_original, fpath in all_flat:
+            _by_file[fpath].append((sha, offset, cb_original))
+        _nonempty = {fp: ents for fp, ents in _by_file.items() if fp.exists()}
+        if _nonempty:
+            def _verify_group(item):
+                fp, ents = item
+                try:
+                    fsize = fp.stat().st_size
+                except OSError:
+                    return []
+                found = []
+                try:
+                    with open(fp, "rb") as vf:
+                        for sha, offset, cb_original in ents:
+                            if offset + cb_original > fsize:
+                                continue
+                            vf.seek(offset)
+                            disk_data = vf.read(cb_original)
+                            if hashlib.sha1(disk_data).hexdigest() == sha:
+                                found.append(sha)
+                except OSError:
+                    return found
+                return found
+
+            import concurrent.futures as _cf
+            workers = min(16, max(1, len(_nonempty)))
+            with _cf.ThreadPoolExecutor(max_workers=workers) as _pool:
+                for found in _pool.map(_verify_group, _nonempty.items()):
+                    verified_sha.update(found)
+        if progress_cb is not None and verified_sha:
+            try:
+                progress_cb(len(verified_sha), total_chunks, total_size)
+            except Exception:
+                pass
+    except Exception:
+        # Fall back to the simple sequential check if anything goes wrong.
+        for sha, offset, cb_original, fpath in all_flat:
+            try:
+                if not fpath.exists():
+                    continue
+                fsize = fpath.stat().st_size
+                if offset + cb_original > fsize:
+                    continue
+                with open(fpath, "rb") as vf:
+                    vf.seek(offset)
+                    disk_data = vf.read(cb_original)
+                if hashlib.sha1(disk_data).hexdigest() == sha:
+                    verified_sha.add(sha)
+            except OSError:
                 continue
-            fsize = fpath.stat().st_size
-            if offset + cb_original > fsize:
-                continue
-            with open(fpath, "rb") as vf:
-                vf.seek(offset)
-                disk_data = vf.read(cb_original)
-            if hashlib.sha1(disk_data).hexdigest() == sha:
-                verified_sha.add(sha)
-        except OSError:
-            continue
 
     pending = [(s, o, c, p) for s, o, c, p in all_flat if s not in verified_sha]
     skipped = len(verified_sha)
     if skipped:
         print_fn(f"[native] {skipped}/{total_chunks} chunks already on disk (skipping)")
+    if progress_cb is not None:
+        try:
+            progress_cb(skipped, total_chunks, total_size)
+        except Exception:
+            pass
 
     if not pending:
         client.disconnect()
+        if progress_cb is not None:
+            try:
+                progress_cb(total_chunks, total_chunks, total_size)
+            except Exception:
+                pass
         print_fn(f"[native] Depot {depot_id} fully cached: {skipped} chunks, 0 downloaded")
         return True, total_size
 
@@ -600,6 +653,7 @@ def download_depot(
             futures[fut] = sha
 
         total = len(pending)
+        progress_step = max(1, total_chunks // 100) if total_chunks else 1
         for fut in concurrent.futures.as_completed(futures):
             sha = futures[fut]
             try:
@@ -623,6 +677,13 @@ def download_depot(
             if total_done[0] % 100 == 0 or total_done[0] == total:
                 pct = (total_done[0] / total) * 100
                 print_fn(f"\r[native] {total_done[0]}/{total} chunks ({pct:.0f}%) | {skipped} cached | {total_bytes[0]:,} B")
+            if progress_cb is not None:
+                done_all = skipped + total_done[0]
+                if done_all == total_chunks or done_all % progress_step == 0:
+                    try:
+                        progress_cb(done_all, total_chunks, total_size)
+                    except Exception:
+                        pass
 
     http_client.close()
     client.disconnect()

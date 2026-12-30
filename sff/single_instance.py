@@ -79,7 +79,9 @@ class SingleInstanceGuard:
             return
         def _on_ready():
             msg = bytes(conn.readAll()).decode("utf-8", errors="replace").strip()
-            if msg.startswith("FILE:") and on_file:
+            if msg == "PING":
+                pass
+            elif msg.startswith("FILE:") and on_file:
                 on_file(msg[5:])
             else:
                 on_show()

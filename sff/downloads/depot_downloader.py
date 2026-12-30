@@ -139,7 +139,7 @@ def _copy_manifests_to_temp(steam_path: Path, manifests: dict) -> None:
                 shutil.copy2(src, dst)
 
 
-def _read_process_output(proc: subprocess.Popen, print_fn, depot_timeout: float | None = None) -> None:
+def _read_process_output(proc: subprocess.Popen, print_fn, depot_timeout: float | None = None, progress_cb=None, depot_index: int = 0, depot_total: int = 1) -> None:
     """Read subprocess stdout with an optional per-depot timeout (in seconds).
 
     Spawns a reader thread so a hanging DDMod process doesn't freeze the
@@ -236,6 +236,11 @@ def _read_process_output(proc: subprocess.Popen, print_fn, depot_timeout: float 
                 print_fn(line)
                 last_progress_pct = pct
                 last_progress_t = now
+            if progress_cb is not None and pct >= 0 and crossed_pct:
+                try:
+                    progress_cb((depot_index + min(pct, 100.0) / 100.0) / max(1, depot_total))
+                except Exception:
+                    pass
             if crossed_pct and depot_timeout is not None:
                 deadline = time.monotonic() + depot_timeout
             continue
@@ -278,6 +283,7 @@ def run_download(
     steam_path: Path,
     print_fn=print,
     os_name: str | None = None,
+    progress_cb=None,
 ) -> Tuple[bool, int]:
     appid = str(game_data["appid"])
     depots = game_data.get("depots", {})
@@ -343,7 +349,8 @@ def run_download(
     try:
         from sff.downloads.native_downloader import download_depot as _native_dl
         print_fn(Fore.CYAN + "\n[Native] Starting Steam CDN download (no .NET required)" + Style.RESET_ALL)
-        for depot_id in selected_depots:
+        _sel_total = max(1, len(selected_depots))
+        for _sel_idx, depot_id in enumerate(selected_depots):
             depot_id_str = str(depot_id)
             manifest_id = manifests.get(depot_id_str)
             key_data = depots.get(depot_id_str, {})
@@ -362,11 +369,21 @@ def run_download(
                 mf = MANIFESTS_TMP / f"{depot_id_str}_{manifest_id}.manifest"
                 if mf.exists():
                     manifest_path = mf
+                def _depot_progress(done_chunks, total_chunks, _total_bytes, _idx=_sel_idx):
+                    if progress_cb is None:
+                        return
+                    frac = (_idx + (done_chunks / max(1, total_chunks))) / _sel_total
+                    try:
+                        progress_cb(frac)
+                    except Exception:
+                        pass
+
                 ok, size = _native_dl(
                     appid, depot_id_str, manifest_id, key, download_dir,
                     print_fn=print_fn, os_filter=os_name or ("linux" if sys.platform.startswith("linux") else "windows"),
                     steam_path=steam_path,
                     manifest_path=manifest_path,
+                    progress_cb=_depot_progress if progress_cb is not None else None,
                 )
                 if ok:
                     print_fn(Fore.GREEN + f"Depot {depot_id_str} downloaded ({size:,} bytes)" + Style.RESET_ALL)
@@ -516,7 +533,10 @@ def run_download(
                         _timeout = float(val) * 60.0  # stored in minutes
                 except Exception:
                     pass
-                _read_process_output(proc, print_fn, depot_timeout=_timeout)
+                _read_process_output(
+                    proc, print_fn, depot_timeout=_timeout,
+                    progress_cb=progress_cb, depot_index=i, depot_total=max(1, total_depots),
+                )
                 try:
                     proc.wait(timeout=30)
                 except subprocess.TimeoutExpired:

@@ -68,6 +68,11 @@ from typing import cast
 
 logger = logging.getLogger(__name__)
 
+# Remember mirror hosts that are currently dead/blocking so a multi-depot
+# download doesn't pay the same timeout for every manifest.
+_MIRROR_COOLDOWN: dict[str, float] = {}
+_MIRROR_COOLDOWN_SECS = 600.0
+
 
 class LocalManifestStrategy(IManifestStrategy):
     def __init__(self, downloader):
@@ -377,7 +382,7 @@ class ManifestDownloader:
                 f"/main/{depot_id}_{manifest_id}.manifest"
             )
             try:
-                resp = httpx.get(url, timeout=30, follow_redirects=True)
+                resp = httpx.get(url, timeout=8, follow_redirects=True)
                 if resp.status_code == 200 and resp.content:
                     target.write_bytes(resp.content)
                     print(
@@ -402,7 +407,7 @@ class ManifestDownloader:
                 f"/main/{depot_id}_{manifest_id}.manifest"
             )
             try:
-                resp = httpx.get(url, timeout=30, follow_redirects=True)
+                resp = httpx.get(url, timeout=8, follow_redirects=True)
                 if resp.status_code == 200 and resp.content:
                     print(
                         Fore.GREEN
@@ -420,29 +425,35 @@ class ManifestDownloader:
     def _try_manifesthub_combined(
         self, depot_id: str, manifest_id: str, app_id: str
     ):
-        """
-        Fire ManifestHub API and GitHub mirror simultaneously.
-        Returns the data from whichever endpoint finishes fastest and succeeds.
+        """Race ManifestHub API and GitHub raw mirrors, returning first hit.
+
+        Do not use ``with ThreadPoolExecutor`` here: exiting the context
+        waits for the slowest worker even after a fast winner returned.
         """
         from concurrent.futures import as_completed
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            futures = {
-                pool.submit(self._try_manifesthub, depot_id, manifest_id): "API",
-                pool.submit(self._try_github_manifest_bytes, app_id, depot_id, manifest_id): "GitHub"
-            }
-            for future in as_completed(futures):
+        pool = ThreadPoolExecutor(max_workers=2)
+        futures = {
+            pool.submit(self._try_manifesthub, depot_id, manifest_id): "API",
+            pool.submit(self._try_github_manifest_bytes, app_id, depot_id, manifest_id): "GitHub",
+        }
+        try:
+            for future in as_completed(futures, timeout=10):
                 name = futures[future]
                 try:
                     result = future.result()
                     if result is not None:
-                        logger.debug(f"Depot {depot_id}: {name} returned manifest {manifest_id} fastest.")
-                        # cancel the other one (though ThreadPoolExecutor doesn't strictly cancel running threads,
-                        # python futures will be marked to not execute if they haven't started)
+                        logger.debug(
+                            f"Depot {depot_id}: {name} returned manifest {manifest_id} fastest."
+                        )
                         for f in futures:
                             f.cancel()
                         return result
                 except Exception as e:
                     logger.debug(f"{name} failed in _try_manifesthub_combined: {e}")
+        except Exception as exc:
+            logger.debug("manifesthub/github race timed out: %s", exc)
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
         return None
 
     def _try_mirror_endpoints(self, depot_id, manifest_id):
@@ -450,17 +461,21 @@ class ManifestDownloader:
         from Steam's fixed CDN (steampipe.akamaized.net). HTTPS first,
         HTTP last. No Steam CDN client needed, the code works directly.
         """
+        import time as _time
+        now = _time.time()
         _MIRROR_URLS = (
             (f"https://manifest.opensteamtool.com/{manifest_id}", "manifest.opensteamtool.com"),
             (f"https://manifest.steam.run/api/manifest/{manifest_id}", "steam.run"),
             (f"http://gmrc.wudrm.com/manifest/{manifest_id}", "wudrm"),
         )
         for url, label in _MIRROR_URLS:
+            if now < _MIRROR_COOLDOWN.get(label, 0.0):
+                continue
             try:
                 resp = httpx.get(
                     url,
                     headers=MANIFEST_REQUEST_CODE_HEADERS,
-                    timeout=12,
+                    timeout=5,
                     follow_redirects=True,
                 )
                 if resp.status_code == 200:
@@ -470,18 +485,22 @@ class ManifestDownloader:
                 if req_code is not None:
                     logger.debug(f"Mirror {label} returned request code for manifest {manifest_id}")
                     cdn_url = f"http://steampipe.akamaized.net/depot/{depot_id}/manifest/{manifest_id}/5/{req_code}"
-                    result = get_request_raw(cdn_url)
-                    if result is None:
+                    result = httpx.get(cdn_url, timeout=15, follow_redirects=True)
+                    if result.status_code != 200 or not result.content:
                         cdn_url_https = f"https://steampipe.akamaized.net/depot/{depot_id}/manifest/{manifest_id}/5/{req_code}"
-                        result = get_request_raw(cdn_url_https)
-                    if result is not None:
+                        result = httpx.get(cdn_url_https, timeout=15, follow_redirects=True)
+                    if result.status_code == 200 and result.content:
                         logger.debug(f"Mirror {label} download succeeded for depot {depot_id}")
-                        return result
+                        return result.content
+                else:
+                    if resp.status_code in (403, 429) or resp.status_code >= 500:
+                        _MIRROR_COOLDOWN[label] = _time.time() + _MIRROR_COOLDOWN_SECS
                 logger.debug(
                     f"Mirror {label} had no usable request code "
                     f"(HTTP {getattr(resp, 'status_code', 'unknown')})"
                 )
             except Exception as e:
+                _MIRROR_COOLDOWN[label] = _time.time() + _MIRROR_COOLDOWN_SECS
                 logger.debug(f"Mirror {label} request failed: {e}")
         return None
 
@@ -495,7 +514,7 @@ class ManifestDownloader:
             f"?apikey={api_key}&depotid={depot_id}&manifestid={manifest_id}"
         )
         try:
-            resp = httpx.get(url, timeout=30, follow_redirects=True)
+            resp = httpx.get(url, timeout=8, follow_redirects=True)
             if resp.status_code == 200 and resp.content:
                 print(
                     Fore.GREEN
@@ -544,32 +563,41 @@ class ManifestDownloader:
         # Step 2: Fall back to the 3 GitHub raw mirror repos.
         # Step 3: ManifestHub API (auto-prompts for key if none cached).
         # Step 4: Encrypted GMRC endpoint + CDN (last resort).
-        # Step 1: Hit the 3 mirror endpoints
-        #          to get a request code and download from steampipe CDN.
-        mirror_result = self._try_mirror_endpoints(depot_id, manifest_id)
-        if mirror_result is not None:
-            return mirror_result
-        # Step 2: Try all 3 GitHub raw manifest mirrors in sequence.
-        #          Each hosts the same k25FCdfEOoEJ42S6 manifest set.
+        # Race the mirror-code path against ManifestHub/GitHub so a dead or
+        # slow mirror host never stalls the download for 30+ seconds.
+        from concurrent.futures import as_completed as _as_completed
+        pool = ThreadPoolExecutor(max_workers=2)
+        futures = {
+            pool.submit(self._try_mirror_endpoints, depot_id, manifest_id): "mirrors",
+            pool.submit(
+                self._try_manifesthub_combined, depot_id, manifest_id, app_id
+            ): "manifesthub/github",
+        }
         try:
-            gh_result = self._try_github_manifest_bytes(app_id, depot_id, manifest_id)
-            if gh_result is not None:
-                return gh_result
-        except Exception as e:
-            logger.debug("oureveryday github fallback failed: %s", e)
-        # Step 3: Try ManifestHub API. Returns None silently if no key
-        #          is set so we fall through to the last step.
-        mh_result = self._try_manifesthub(depot_id, manifest_id)
-        if mh_result is not None:
-            return mh_result
-        # Step 4: Last resort — encrypted GMRC endpoint for a request
-        #          code, then download from steampipe CDN.
-        req_code = asyncio.run(get_gmrc(manifest_id, silent=True))
+            for fut in _as_completed(futures, timeout=11):
+                try:
+                    result = fut.result()
+                except Exception as exc:
+                    logger.debug("manifest source failed: %s", exc)
+                    result = None
+                if result is not None:
+                    for other in futures:
+                        other.cancel()
+                    return result
+        except Exception as exc:
+            logger.debug("manifest source race timed out: %s", exc)
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+        # Last resort — encrypted GMRC endpoint for a request code.
+        try:
+            req_code = asyncio.run(asyncio.wait_for(get_gmrc(manifest_id, silent=True), timeout=6))
+        except Exception:
+            req_code = None
         if req_code is not None:
             pipe_url = f"http://steampipe.akamaized.net/depot/{depot_id}/manifest/{manifest_id}/5/{req_code}"
-            result = get_request_raw(pipe_url)
-            if result is not None:
-                return result
+            result = httpx.get(pipe_url, timeout=15, follow_redirects=True)
+            if result.status_code == 200 and result.content:
+                return result.content
         return None
 
     def resolve_gmrc(self, manifest_id):

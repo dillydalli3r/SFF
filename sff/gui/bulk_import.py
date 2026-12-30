@@ -214,7 +214,7 @@ def lookup_game_name_fast(app_id: str, app_info: dict | None = None) -> str:
 
 
 def download_lua_game_linux(parsed, lib_path, steam_path, *, app_info=None,
-                            game_name=None, print_fn=None) -> dict:
+                            game_name=None, print_fn=None, progress_cb=None) -> dict:
     """Download Linux depots for a parsed local Lua/manifest bundle.
 
     Uses the bundled native CDN downloader (and DepotDownloaderMod fallback),
@@ -417,6 +417,7 @@ def download_lua_game_linux(parsed, lib_path, steam_path, *, app_info=None,
         ok, size_on_disk = run_download(
             game_data, selected, lib_path, steam_path,
             print_fn=log, os_name=download_os,
+            progress_cb=progress_cb,
         )
         out["ok"] = bool(ok)
         out["size_on_disk"] = int(size_on_disk or 0)

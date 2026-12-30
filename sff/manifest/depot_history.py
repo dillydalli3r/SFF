@@ -41,6 +41,8 @@ _RESULT_TTL = 300
 
 _TREE = None
 _TREE_FETCHED_AT = 0.0
+_TREE_FAILED_AT = 0.0
+_TREE_FAIL_TTL = 600.0
 _TREE_MAP = {}
 _DATES = {}
 _DATES_DIRTY = False
@@ -393,10 +395,12 @@ def _update_rate_limit(resp: httpx.Response):
 
 def _get_mirror_tree():
     """Return GitHub tree, fetching once per session (disk-backed with TTL)."""
-    global _TREE, _TREE_FETCHED_AT, _TREE_MAP
+    global _TREE, _TREE_FETCHED_AT, _TREE_FAILED_AT, _TREE_MAP
     now = time.time()
-    if _TREE is not None and (now - _TREE_FETCHED_AT) < _TREE_TTL:
+    if _TREE is not None and _TREE and (now - _TREE_FETCHED_AT) < _TREE_TTL:
         return _TREE
+    if _TREE_FAILED_AT and (now - _TREE_FAILED_AT) < _TREE_FAIL_TTL:
+        return _TREE or []
     disk = _sff_dir() / "mirror_tree_cache.json"
     if disk.exists():
         try:
@@ -411,7 +415,10 @@ def _get_mirror_tree():
             pass
     url = f"{_GH_API}/repos/{_MIRROR_OWNER}/{_MIRROR_REPO}/git/trees/main?recursive=1"
     try:
-        resp = httpx.get(url, headers=_gh_headers(), timeout=30, follow_redirects=True)
+        # Keep this bounded: this mirror is only a historical-version
+        # convenience and GitHub has been returning 500 after ~10s. The
+        # install path uses current Steam appinfo instead.
+        resp = httpx.get(url, headers=_gh_headers(), timeout=5, follow_redirects=True)
         _update_rate_limit(resp)
         if resp.status_code == 200:
             _TREE = resp.json().get("tree", [])
@@ -422,7 +429,11 @@ def _get_mirror_tree():
             except Exception:
                 pass
             logger.debug("mirror tree fetched (%d items)", len(_TREE))
+        else:
+            _TREE_FAILED_AT = now
+            logger.debug("mirror tree fetch returned HTTP %s", resp.status_code)
     except Exception as exc:
+        _TREE_FAILED_AT = now
         logger.debug("mirror tree fetch failed: %s", exc)
     if _TREE is None:
         _TREE = []
@@ -1731,6 +1742,78 @@ def get_depot_manifests(depot_id, fetch_dates = True,
     entries.sort(key=_sort_key, reverse=True)
     _RESULT_CACHE[depot_id] = (time.time(), entries)
     return entries
+
+
+def get_current_manifests_for_app(app_id, *, timeout: float = 4.0, include_dlc: bool = True) -> dict[str, str]:
+    """Return current public manifest GIDs for an app using fast metadata only.
+
+    This is the install/add fast path: it uses the persistent cache, bundled
+    catalogue, and the bounded SteamCMD HTTP mirror, never opens a Steam CM
+    session and never waits on the historical manifest mirrors / GitHub tree.
+    DLC app infos are fetched concurrently (short budget) so first-import
+    store adds still include all DLC depots when metadata is available.
+    """
+    app_id = str(app_id or "").strip()
+    if not app_id.isdigit():
+        return {}
+    try:
+        from sff.lua.metadata import fetch_app_info_fast
+    except Exception:
+        return {}
+
+    def _collect(info) -> dict[str, str]:
+        found: dict[str, str] = {}
+        if not isinstance(info, dict):
+            return found
+        depots = info.get("depots", {})
+        if not isinstance(depots, dict):
+            return found
+        for depot_id, meta in depots.items():
+            if not str(depot_id).isdigit() or not isinstance(meta, dict):
+                continue
+            manifests = meta.get("manifests", {})
+            public = manifests.get("public") if isinstance(manifests, dict) else None
+            gid = str(public.get("gid") or "") if isinstance(public, dict) else ""
+            if gid.isdigit():
+                found[str(depot_id)] = gid
+        return found
+
+    info = fetch_app_info_fast(app_id, timeout=min(float(timeout), 4.0)) or {}
+    result = _collect(info)
+    if not include_dlc:
+        return result
+
+    dlc_ids: list[str] = []
+    try:
+        extended = info.get("extended", {}) if isinstance(info, dict) else {}
+        if isinstance(extended, dict):
+            raw = str(extended.get("listofdlc") or "")
+            dlc_ids = [x.strip() for x in raw.split(",") if x.strip().isdigit()]
+    except Exception:
+        dlc_ids = []
+    if not dlc_ids:
+        try:
+            from sff.store_plugin.dlc_state import get_store_dlc_ids
+            dlc_ids = [str(x) for x in get_store_dlc_ids(app_id)]
+        except Exception:
+            dlc_ids = []
+    dlc_ids = [x for x in dict.fromkeys(dlc_ids) if x != app_id]
+    if dlc_ids:
+        try:
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=min(6, len(dlc_ids))) as pool:
+                futures = {
+                    pool.submit(fetch_app_info_fast, did, timeout=min(float(timeout), 3.0)): did
+                    for did in dlc_ids[:24]
+                }
+                for fut, _did in futures.items():
+                    try:
+                        result.update(_collect(fut.result(timeout=min(float(timeout), 3.0))))
+                    except Exception:
+                        continue
+        except Exception:
+            pass
+    return result
 
 
 def get_depots_for_app(app_id, progress_cb=None, force_refresh=False):

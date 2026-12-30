@@ -719,7 +719,7 @@ class SFFMainWindow(QMainWindow):
                     else logger.info("updater log:\n%s", tail)
             except Exception:
                 pass
-            if failed:
+            if failed and not getattr(self, "_started_minimized", False):
                 try:
                     from PyQt6.QtWidgets import QMessageBox
                     QMessageBox.warning(self, "SteaMidra update — issue", msg)

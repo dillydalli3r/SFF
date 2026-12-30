@@ -936,7 +936,7 @@ class UI:
             )
         return MainReturnCode.LOOP
 
-    def process_from_store(self, app_id: str, manifest_override: dict, use_hubcap: bool, lib_path=None, source=None, branch=None, file_type=None, prune_unselected_depots=False):
+    def process_from_store(self, app_id: str, manifest_override: dict, use_hubcap: bool, lib_path=None, source=None, branch=None, file_type=None, prune_unselected_depots=False, progress_cb=None):
         """Full download pipeline triggered from the Store tab version picker.
         Downloads game files via DepotDownloaderMod, then writes ACF so
         Steam shows a Play button instead of Update/Install.
@@ -950,6 +950,14 @@ class UI:
         from sff.lua.manager import parse_lua_contents
         start_time = time.time()
         app_id = str(app_id)
+        manifest_override = dict(manifest_override or {})
+
+        def _emit(status_text, pct):
+            if progress_cb is not None:
+                try:
+                    progress_cb(status_text, pct)
+                except Exception:
+                    pass
         if lib_path is None:
             lib_path = self.select_steam_library()
         if lib_path is None:
@@ -972,6 +980,7 @@ class UI:
             + f"\nDownloading Lua for app {app_id} from {source_label}…"
             + Style.RESET_ALL
         )
+        _emit(f"Fetching Lua for {app_id}…", 12)
         lua_path = download_lua_direct(
             saved_lua,
             app_id,
@@ -1021,6 +1030,7 @@ class UI:
                         parsed_lua = parse_lua_contents(lua_contents, lua_path)
             except Exception:
                 pass
+        _emit("Preparing Steam library…", 24)
         provider = self._steam_provider()
         downloader = ManifestDownloader(provider, self.steam_path)
         downloader.use_hubcap = False
@@ -1030,14 +1040,57 @@ class UI:
             strip_manifest_pins_from_lua(lua_path)
         except Exception:
             pass
+
+        # Resolve current manifests without touching the slow historical
+        # manifest mirrors. Provider ZIPs have already extracted their
+        # manifests into depotcache; fill remaining depots from local files.
+        if not manifest_override:
+            try:
+                from sff.manifest.depot_history import get_current_manifests_for_app
+                manifest_override = get_current_manifests_for_app(app_id, timeout=3.5)
+            except Exception:
+                manifest_override = {}
+        try:
+            for _dp in (parsed_lua.depots or []):
+                _did = str(_dp.depot_id)
+                if not _dp.decryption_key or _did in manifest_override:
+                    continue
+                _latest = downloader._find_latest_local_manifest_id(_did)
+                if _latest:
+                    manifest_override[_did] = str(_latest[0])
+        except Exception:
+            pass
+        if not manifest_override:
+            try:
+                manifest_override = dict(downloader.get_manifest_ids(parsed_lua, auto=True))
+            except Exception:
+                manifest_override = {}
+        # Only include depots that actually have a decryption key in the
+        # Lua. Appinfo can list DLC/platform depots the provider pack did
+        # not include a key for (e.g. the Windows/macOS Playtest depots of
+        # CRACK); downloading those is impossible and only stalls DDMod.
+        _keyed_ids = {
+            str(_dp.depot_id)
+            for _dp in (parsed_lua.depots or [])
+            if getattr(_dp, "decryption_key", "")
+        }
+        if _keyed_ids:
+            _filtered_override = {
+                str(_d): str(_m)
+                for _d, _m in manifest_override.items()
+                if str(_d) in _keyed_ids
+            }
+            if _filtered_override:
+                manifest_override = _filtered_override
+
         try:
             from sff.core.storage.vdf import pick_steam_library as _pick_lib
-            _gn = str(get_game_name(parsed_lua.app_id) or "")
-            _picked = _pick_lib(self.steam_path, app_id=str(parsed_lua.app_id), game_name=_gn, active_library=lib_path)
+            game_name_str = str(get_game_name(parsed_lua.app_id) or "")
+            _picked = _pick_lib(self.steam_path, app_id=str(parsed_lua.app_id), game_name=game_name_str, active_library=lib_path)
             if _picked is not None:
                 lib_path = _picked
         except Exception:
-            pass
+            game_name_str = str(get_game_name(parsed_lua.app_id) or "")
         config = ConfigVDFWriter(self.steam_path)
         acf = ACFWriter(lib_path)
         if parsed_lua.path:
@@ -1045,9 +1098,8 @@ class UI:
         self.analytics_tracker.record_feature_usage("process_from_store")
         _tracking_item = None
         if self.download_manager:
-            game_name = get_game_name(parsed_lua.app_id)
             _tracking_item = self.download_manager.track_external(
-                app_id=int(parsed_lua.app_id), game_name=game_name,
+                app_id=int(parsed_lua.app_id), game_name=game_name_str,
             )
         set_stats_and_achievements(int(parsed_lua.app_id))
         sls_man = self.ensure_sls_man()
@@ -1092,6 +1144,7 @@ class UI:
             log=print,
         )
         use_parallel = get_setting(Settings.USE_PARALLEL_DOWNLOADS)
+        _emit("Resolving manifests…", 34)
         print(Fore.YELLOW + "\nPre-downloading manifests for DepotDownloaderMod:" + Style.RESET_ALL)
         if use_parallel:
             downloader.download_manifests_parallel(parsed_lua, auto_manifest=False, manifest_override=manifest_override)
@@ -1101,7 +1154,6 @@ class UI:
         if not ensure_dotnet_9():
             print(Fore.RED + ".NET 9 is required for DepotDownloaderMod. Aborting download." + Style.RESET_ALL)
             return MainReturnCode.LOOP_NO_PROMPT
-        game_name_str = get_game_name(parsed_lua.app_id)
         from sff.core.storage.vdf import resolve_existing_installdir as _resolve_installdir
         installdir = _resolve_installdir(lib_path, str(parsed_lua.app_id), game_name_str)
         game_data = {
@@ -1119,10 +1171,77 @@ class UI:
             _app_info_os = provider.get_single_app_info(int(parsed_lua.app_id))
         except Exception:
             _app_info_os = None
+        # DLC depots are not present in the parent appinfo; merge fast DLC
+        # appinfo metadata so OS filtering and ACF sizes cover them too.
+        try:
+            _depots_meta = (
+                (_app_info_os or {}).get("depots", {})
+                if isinstance(_app_info_os, dict) else {}
+            )
+            if not isinstance(_depots_meta, dict):
+                _depots_meta = {}
+            _missing_meta = [str(d) for d in manifest_override if str(d) not in _depots_meta]
+            if _missing_meta:
+                from sff.lua.metadata import fetch_app_info_fast as _fast_info
+                _dlc_ids: list[str] = []
+                for _dp in (parsed_lua.depots or []):
+                    _aid = str(_dp.depot_id)
+                    if (
+                        not getattr(_dp, "decryption_key", "")
+                        and _aid != app_id
+                        and _aid not in manifest_override
+                    ):
+                        _dlc_ids.append(_aid)
+                try:
+                    from sff.store_plugin.dlc_state import get_store_dlc_ids
+                    _dlc_ids.extend(str(x) for x in get_store_dlc_ids(app_id))
+                except Exception:
+                    pass
+                _dlc_ids = [x for x in dict.fromkeys(_dlc_ids) if x != app_id][:24]
+                if _dlc_ids:
+                    try:
+                        from concurrent.futures import ThreadPoolExecutor
+                        with ThreadPoolExecutor(max_workers=min(6, len(_dlc_ids))) as _pool:
+                            _infos = list(_pool.map(lambda _x: _fast_info(_x, timeout=2.5), _dlc_ids))
+                    except Exception:
+                        _infos = []
+                    for _dinfo in _infos:
+                        _dd = _dinfo.get("depots") if isinstance(_dinfo, dict) else None
+                        if isinstance(_dd, dict):
+                            for _k, _v in _dd.items():
+                                if str(_k).isdigit() and _k not in _depots_meta:
+                                    _depots_meta[_k] = _v
+                    if _app_info_os is None:
+                        _app_info_os = {"depots": _depots_meta}
+                    elif isinstance(_app_info_os, dict):
+                        _app_info_os = dict(_app_info_os)
+                        _app_info_os["depots"] = _depots_meta
+        except Exception as _meta_exc:
+            print(Fore.YELLOW + f"Warning: DLC metadata merge skipped: {_meta_exc}" + Style.RESET_ALL)
         selected_depots = filter_depots_by_os(selected_depots, _app_info_os, print_fn=print)
+        # Only depots actually selected for this OS should end up in the ACF.
+        # Passing the full multi-OS map left macOS/Windows entries in a Linux
+        # install with 0-byte sizes, which made Steam show "0 B".
+        installed_manifest_map = {
+            str(d): str(manifest_override[str(d)])
+            for d in selected_depots
+            if str(d) in manifest_override
+        }
+        if not installed_manifest_map:
+            installed_manifest_map = dict(manifest_override)
         print(Fore.YELLOW + "\nDownloading game files via DepotDownloaderMod:" + Style.RESET_ALL)
+        _emit("Downloading game files…", 42)
+
+        def _dl_progress(fraction):
+            try:
+                pct = 42 + int(max(0.0, min(1.0, float(fraction))) * 42)
+                _emit("Downloading game files…", pct)
+            except Exception:
+                pass
+
         download_ok, size_on_disk = run_download(
             game_data, selected_depots, lib_path, self.steam_path, print_fn=print,
+            progress_cb=_dl_progress,
         )
         try:
             import shutil as _shutil
@@ -1136,9 +1255,24 @@ class UI:
             except Exception:
                 pass
         buildid = "0"
-        acf_manifest_map = dict(manifest_override)
+        _emit("Writing Steam library metadata…", 88)
+        acf_manifest_map = dict(installed_manifest_map)
+        acf_depot_sizes = {}
         try:
-            app_data = provider.get_single_app_info(int(parsed_lua.app_id))
+            from sff.lua.writer import depot_sizes_from_app_info
+            if _app_info_os:
+                acf_depot_sizes.update(
+                    depot_sizes_from_app_info(_app_info_os, acf_manifest_map)
+                )
+            app_data = _app_info_os
+            if not app_data:
+                try:
+                    from sff.lua.metadata import fetch_app_info_fast as _fast_info
+                    app_data = _fast_info(app_id, timeout=3.0)
+                except Exception:
+                    app_data = {}
+            if not app_data:
+                app_data = provider.get_single_app_info(int(parsed_lua.app_id))
             bid = (
                 app_data.get("depots", {})
                 .get("branches", {})
@@ -1164,10 +1298,21 @@ class UI:
                 latest_gid = mani_pub.get("gid") if isinstance(mani_pub, dict) else mani_pub
                 if latest_gid:
                     acf_manifest_map[depot_id] = str(latest_gid)
+            from sff.lua.writer import depot_sizes_from_app_info as _sizes_from_info
+            acf_depot_sizes.update(
+                _sizes_from_info(app_data, acf_manifest_map)
+            )
         except Exception as exc:
             print(Fore.YELLOW + f"Warning: Failed to fetch buildid/latest manifest GIDs: {exc}" + Style.RESET_ALL)
         print(Fore.YELLOW + "\nACF Writing (post-download):" + Style.RESET_ALL)
-        acf.write_acf_direct(parsed_lua, acf_manifest_map, size_on_disk, buildid=buildid)
+        acf.write_acf_direct(
+            parsed_lua,
+            acf_manifest_map,
+            size_on_disk,
+            buildid=buildid,
+            depot_sizes=acf_depot_sizes,
+            game_name=game_name_str,
+        )
         acf.patch_workshop_acf(parsed_lua)
         ensure_library_has_app(self.steam_path, lib_path, str(parsed_lua.app_id))
         if self.download_manager and _tracking_item:

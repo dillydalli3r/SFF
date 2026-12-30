@@ -68,6 +68,79 @@ def _manifest_map_for_lua(lua: LuaParsedInfo, manifest_override: Optional[dict])
     )
 
 
+def depot_sizes_from_app_info(
+    app_info: Optional[dict],
+    manifest_map: Optional[dict] = None,
+) -> dict[str, int]:
+    """Return ``{depot_id: manifest_size_bytes}`` from Steam appinfo.
+
+    ACF ``InstalledDepots[*].size`` is what Steam uses to calculate the
+    installed size shown in the library.  If those sizes are zero (or the
+    size is attached to the wrong OS depot), Steam reports the game as
+    ``0 B`` even though its files are on disk.
+
+    Prefer the manifest entry whose GID matches the manifest we actually
+    installed; fall back to the public branch size when the appinfo uses a
+    different branch label for the same GID.
+    """
+    sizes: dict[str, int] = {}
+    if not isinstance(app_info, dict):
+        return sizes
+    depots = app_info.get("depots", {})
+    if not isinstance(depots, dict):
+        return sizes
+    wanted = list(manifest_map.items()) if manifest_map else [
+        (str(k), None) for k in depots if str(k).isdigit()
+    ]
+    for depot_id, target_gid in wanted:
+        depot_str = str(depot_id)
+        meta = depots.get(depot_str)
+        if not isinstance(meta, dict):
+            continue
+        manifests = meta.get("manifests", {})
+        if not isinstance(manifests, dict):
+            continue
+        chosen: int | None = None
+        if target_gid:
+            for entry in manifests.values():
+                if not isinstance(entry, dict):
+                    continue
+                if str(entry.get("gid") or "") != str(target_gid):
+                    continue
+                try:
+                    value = int(entry.get("size") or 0)
+                except (TypeError, ValueError):
+                    value = 0
+                if value > 0:
+                    chosen = value
+                    break
+        if chosen is None:
+            public = manifests.get("public")
+            if isinstance(public, dict):
+                try:
+                    value = int(public.get("size") or 0)
+                except (TypeError, ValueError):
+                    value = 0
+                if value > 0:
+                    chosen = value
+        if chosen is not None:
+            sizes[depot_str] = chosen
+    return sizes
+
+
+def _fill_depot_sizes(
+    manifest_sizes: dict[str, int],
+    manifest_map: dict[str, str],
+    total_size: int = 0,
+) -> None:
+    """Fill a missing single-depot size from the measured total."""
+    if not manifest_map:
+        return
+    missing = [str(d) for d in manifest_map if not manifest_sizes.get(str(d))]
+    if len(missing) == 1 and len(manifest_map) == 1 and total_size:
+        manifest_sizes[missing[0]] = int(total_size)
+
+
 @dataclass
 
 class ACFWriter:
@@ -151,6 +224,7 @@ class ACFWriter:
                         )
                 except Exception:
                     pass
+            _fill_depot_sizes(manifest_sizes, manifest_map, size_on_disk)
 
             app_state: dict = {
                 "appid": app_id_str,
@@ -178,7 +252,7 @@ class ACFWriter:
             if manifest_map:
                 depot_list = list(manifest_map.items())
                 installed = {}
-                for i, (depot_id, manifest_id) in enumerate(depot_list):
+                for depot_id, manifest_id in depot_list:
                     depot_size = str(manifest_sizes.get(str(depot_id), 0))
                     installed[str(depot_id)] = {"manifest": str(manifest_id), "size": depot_size}
                 app_state["InstalledDepots"] = installed
@@ -209,15 +283,51 @@ class ACFWriter:
         size_on_disk: int = 0,
         buildid: str = "0",
         empty_depots: bool = False,
+        depot_sizes: Optional[dict] = None,
+        game_name: Optional[str] = None,
     ):
         # On Windows, LumaCore manages app ownership — ACF writing is not needed.
         if sys.platform == "win32":
             logger.debug("write_acf_direct: skipped on Windows (LumaCore handles ownership)")
             return
-        app_name = get_game_name(lua.app_id)
+        app_name = game_name or get_game_name(lua.app_id)
         app_id_str = str(lua.app_id)
         installdir = resolve_existing_installdir(self.steam_lib_path, app_id_str, app_name)
         manifest_map = _manifest_map_for_lua(lua, manifest_override)
+        manifest_sizes: dict[str, int] = {}
+        if depot_sizes:
+            for _depot_id, _depot_size in depot_sizes.items():
+                try:
+                    _value = int(_depot_size)
+                except (TypeError, ValueError):
+                    continue
+                if _value > 0:
+                    manifest_sizes[str(_depot_id)] = _value
+        # Older callers passed the full app manifest map (including macOS and
+        # Windows depots) together with one total size.  Only actual installed
+        # depots belong in InstalledDepots, and each entry needs its own size.
+        if not size_on_disk and manifest_map:
+            size_on_disk = sum(
+                manifest_sizes.get(str(d), 0) for d in manifest_map
+            )
+        if manifest_sizes:
+            _mapped_total = sum(
+                manifest_sizes.get(str(d), 0) for d in manifest_map
+            )
+            if _mapped_total > 0:
+                size_on_disk = _mapped_total
+        if not size_on_disk:
+            try:
+                game_dir = self.steam_lib_path / "steamapps" / "common" / installdir
+                if game_dir.is_dir():
+                    size_on_disk = sum(
+                        f.stat().st_size
+                        for f in game_dir.rglob("*")
+                        if f.is_file()
+                    )
+            except Exception:
+                pass
+        _fill_depot_sizes(manifest_sizes, manifest_map, size_on_disk)
         if not installdir:
             installdir = app_id_str
             print(
@@ -254,8 +364,8 @@ class ACFWriter:
             else:
                 depot_list = list(manifest_map.items())
                 installed = {}
-                for i, (depot_id, manifest_id) in enumerate(depot_list):
-                    depot_size = str(size_on_disk) if i == 0 and size_on_disk else "0"
+                for depot_id, manifest_id in depot_list:
+                    depot_size = str(manifest_sizes.get(str(depot_id), 0))
                     installed[str(depot_id)] = {"manifest": str(manifest_id), "size": depot_size}
                 app_state["InstalledDepots"] = installed
             print(

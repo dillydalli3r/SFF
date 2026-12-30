@@ -703,6 +703,7 @@ def get_provider_status(
     ryuu_key: str | None = None,
     ryuu_api_key: str | None = None,
     timeout: float = _NETWORK_TIMEOUT,
+    allow_stale: bool = False,
 ) -> dict[str, Any]:
     """Return cached Hubcap + Ryuu quota statuses.
 
@@ -723,17 +724,31 @@ def get_provider_status(
     now = time.time()
     if not force:
         with _cache_lock:
-            if (
+            same_keys = (
                 _cache["fingerprint"] == fingerprint
-                and _cache["revision"] == _revision
                 and _cache["hubcap"] is not None
                 and _cache["ryuu"] is not None
+            )
+            fresh = (
+                same_keys
+                and _cache["revision"] == _revision
                 and now - float(_cache["ts"]) < _STATUS_TTL
-            ):
+            )
+            # Provider ordering for a download/add only needs availability;
+            # after an import bumps the quota revision, don't block the next
+            # add on another synchronous quota round trip while the
+            # background service worker refreshes it.
+            usable_stale = (
+                allow_stale
+                and same_keys
+                and (now - float(_cache["ts"])) < 600.0
+            )
+            if fresh or usable_stale:
                 return {
                     "hubcap": dict(_cache["hubcap"]),
                     "ryuu": dict(_cache["ryuu"]),
                     "cached": True,
+                    "stale": bool(usable_stale and not fresh),
                     "checked_at": _cache["ts"],
                 }
 
@@ -815,7 +830,7 @@ def resolve_provider_order(
         pref = "auto"
 
     if status is None:
-        status = get_provider_status(force=force)
+        status = get_provider_status(force=force, allow_stale=not force)
     hubcap = status.get("hubcap") or {}
     ryuu = status.get("ryuu") or {}
 

@@ -341,10 +341,19 @@ def _bridge_run_local_import(bridge, app_id, lua_path, manifest_folder=''):
             }))
             try:
                 from sff.gui.bulk_import import download_lua_game_linux
+
+                def _linux_dl_progress(frac):
+                    bridge.download_progress.emit(json.dumps({
+                        "app_id": app_id,
+                        "status": "Downloading game files…",
+                        "progress": 65 + int(max(0.0, min(1.0, float(frac))) * 20),
+                    }))
+
                 dl_result = download_lua_game_linux(
                     parsed, dest, steam_path,
                     app_info=app_info, game_name=_gn,
                     print_fn=lambda msg: logger.info("[download] %s", str(msg).strip()),
+                    progress_cb=_linux_dl_progress,
                 )
             except Exception as exc:
                 logger.warning("local import download failed: %s", exc)
@@ -595,21 +604,23 @@ def _bridge_run_linux_fastest(bridge, app_id, source='', request_update=False, b
         return False
 
     try:
-        from sff.manifest.depot_history import get_depots_for_app
+        from sff.manifest.depot_history import get_current_manifests_for_app
         from sff.core.structs import MainReturnCode
 
-        depots = get_depots_for_app(app_id)
-        manifest_override = {}
-        for depot_id, entries in depots.items():
-            if entries:
-                manifest_override[str(depot_id)] = str(entries[0].manifest_id)
-
-        if not manifest_override:
-            return False
-
         bridge.download_progress.emit(json.dumps({
-            "app_id": app_id, "status": "Downloading via DepotDownloader", "progress": 30
+            "app_id": app_id, "status": "Resolving manifests…", "progress": 5
         }))
+        # Current public manifests from cached/fast appinfo only. Do NOT call
+        # get_depots_for_app() here: its historical mirror scrape can wait
+        # ~10s on a failing GitHub tree and blocks every add.
+        manifest_override = get_current_manifests_for_app(app_id, timeout=3.5)
+
+        def _progress(status_text, pct):
+            bridge.download_progress.emit(json.dumps({
+                "app_id": app_id,
+                "status": status_text,
+                "progress": pct,
+            }))
 
         from pathlib import Path as _Path
         lib_override = _Path(bridge._active_library) if bridge._active_library else bridge._steam_path
@@ -621,6 +632,7 @@ def _bridge_run_linux_fastest(bridge, app_id, source='', request_update=False, b
             source=(source or None),
             branch=branch or None,
             file_type=file_type or None,
+            progress_cb=_progress,
         )
 
         # process_from_store on Linux + sls_man writes ACF and the library
@@ -751,13 +763,21 @@ def _bridge_download_dlc_oureveryday(bridge, dlc_appid, parent_appid):
             provider = create_provider_for_current_thread()
             from concurrent.futures import ThreadPoolExecutor, TimeoutError as _FT
             def _fetch_parent_info():
+                try:
+                    from sff.lua.metadata import fetch_app_info_fast
+                    fast = fetch_app_info_fast(parent_appid, timeout=3.5)
+                    depots_fast = (fast.get("depots") or {}) if isinstance(fast, dict) else {}
+                    if any(str(d).isdigit() for d in depots_fast):
+                        return fast
+                except Exception:
+                    pass
                 from sff.network.steam_client import create_provider_for_current_thread as _mk
                 return _mk().get_single_app_info(int(parent_appid), quick=True)
             parent_info = None
             _ex = ThreadPoolExecutor(max_workers=1)
             try:
                 _fut = _ex.submit(_fetch_parent_info)
-                parent_info = _fut.result(timeout=45)
+                parent_info = _fut.result(timeout=8)
             except _FT:
                 return (False, "Steam app-info timed out (CM down?)")
             finally:
@@ -775,6 +795,7 @@ def _bridge_download_dlc_oureveryday(bridge, dlc_appid, parent_appid):
             return (False, "Parent depot map is malformed")
 
         dlc_depots = []
+        dlc_depot_sizes = {}
         for depot_id, depot_data in depots.items():
             if not depot_id.isdigit() or not isinstance(depot_data, dict):
                 continue
@@ -782,11 +803,18 @@ def _bridge_download_dlc_oureveryday(bridge, dlc_appid, parent_appid):
                 continue
             manifests = depot_data.get("manifests") or {}
             gid = ""
+            size_val = 0
             if isinstance(manifests, dict):
                 pub = manifests.get("public") or {}
                 if isinstance(pub, dict):
                     gid = str(pub.get("gid") or "")
+                    try:
+                        size_val = int(pub.get("size") or 0)
+                    except (TypeError, ValueError):
+                        size_val = 0
             dlc_depots.append((depot_id, gid))
+            if size_val > 0:
+                dlc_depot_sizes[str(depot_id)] = size_val
 
         keys_dict = {}
         if dlc_depots:
@@ -934,8 +962,15 @@ def _bridge_download_dlc_oureveryday(bridge, dlc_appid, parent_appid):
                         if not _entry.get("dlcappid"):
                             _entry["dlcappid"] = str(dlc_appid)
                             _changed = True
+                        if dlc_depot_sizes.get(_ds) and str(_entry.get("size") or "0") == "0":
+                            _entry["size"] = str(dlc_depot_sizes[_ds])
+                            _changed = True
                     else:
-                        _installed[_ds] = {"manifest": _gs, "size": "0", "dlcappid": str(dlc_appid)}
+                        _installed[_ds] = {
+                            "manifest": _gs,
+                            "size": str(dlc_depot_sizes.get(_ds, 0) or 0),
+                            "dlcappid": str(dlc_appid),
+                        }
                         _changed = True
                 if _changed:
                     _state["InstalledDepots"] = _installed
@@ -2350,10 +2385,19 @@ def _bridge_import_local_lua(bridge, app_id, lua_path, manifest_folder=''):
             if sys.platform.startswith("linux"):
                 try:
                     from sff.gui.bulk_import import download_lua_game_linux
+
+                    def _linux_dl_progress2(frac):
+                        bridge.download_progress.emit(json.dumps({
+                            "app_id": app_id,
+                            "status": "Downloading game files…",
+                            "progress": 65 + int(max(0.0, min(1.0, float(frac))) * 20),
+                        }))
+
                     dl_result = download_lua_game_linux(
                         parsed, dest, steam_path,
                         app_info=app_info, game_name=_game_name,
                         print_fn=lambda msg: logger.info("[download] %s", str(msg).strip()),
+                        progress_cb=_linux_dl_progress2,
                     )
                 except Exception as exc:
                     logger.warning("local import download failed: %s", exc)

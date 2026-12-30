@@ -1019,10 +1019,19 @@ class WebBridge(QObject):
                 }))
                 try:
                     from sff.gui.bulk_import import download_lua_game_linux
+
+                    def _linux_dl_progress(frac):
+                        self.download_progress.emit(json.dumps({
+                            "app_id": app_id,
+                            "status": "Downloading game files…",
+                            "progress": 65 + int(max(0.0, min(1.0, float(frac))) * 20),
+                        }))
+
                     dl_result = download_lua_game_linux(
                         parsed, dest, steam_path,
                         app_info=app_info, game_name=self_game_name,
                         print_fn=lambda msg: logger.info("[download] %s", str(msg).strip()),
+                        progress_cb=_linux_dl_progress,
                     )
                 except Exception as exc:
                     logger.warning("local import download failed: %s", exc)

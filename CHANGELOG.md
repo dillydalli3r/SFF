@@ -1,3 +1,11 @@
+## 2.8.5
+
+### Fixed / Improved
+
+* **Fixed games showing as 0 B installed** — per-OS `InstalledDepots` entries now get their own manifest sizes (instead of only the first cross-platform depot receiving the total and the Linux depot staying at 0), and ACFs only list depots actually installed for the current OS. Fixes CRACK (`4312190`) and similar multi-platform apps.
+* **Launch on boot minimized to the system tray** — new Settings toggle writes/removes the per-user autostart entry (`~/.config/autostart/steamidra.desktop`, works on KDE Plasma and other freedesktop desktops) and launches SteaMidra with `--tray` so only the tray icon appears. Opening the app again or clicking the tray restores the hidden window.
+* **Faster add/import flows** — add/import no longer waits on the failing GitHub manifest tree (~10s per app) or long historical mirror scrapes; current manifests resolve from cached/HTTP appinfo and provider-extracted local files, manifest fallbacks race with short timeouts, provider/fallback waits are bounded, and download progress now updates smoothly instead of sitting at 30%.
+
 ## 2.8.4
 
 ### Fixed

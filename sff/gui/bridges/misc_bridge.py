@@ -1723,6 +1723,13 @@ def _bridge_set_setting(bridge, key, value):
             # applist cache so the next Store browse rebuilds the
             # list with the new filter. Drop the in-memory cache and
             # nuke the on-disk all_games.txt mirror in lockstep.
+            if s.key_name == "launch_on_boot":
+                try:
+                    from sff.autostart import sync_autostart
+                    if not sync_autostart(value):
+                        logger.warning("Autostart setting changed but desktop entry update failed")
+                except Exception as _ae:
+                    logger.warning("Autostart sync failed: %s", _ae)
             if s.key_name == "store_show_software":
                 try:
                     from sff.gui.bridges import store_bridge as _sb

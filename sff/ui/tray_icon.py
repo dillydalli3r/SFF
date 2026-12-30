@@ -227,6 +227,10 @@ class TrayIcon(QObject):
         self._recent_games = list(games or [])
 
     @property
+    def is_available(self) -> bool:
+        return self._tray is not None
+
+    @property
     def minimize_to_tray(self):
         return self._minimize_to_tray
 

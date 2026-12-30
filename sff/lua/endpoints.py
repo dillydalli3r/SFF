@@ -161,6 +161,15 @@ def get_oureverday(dest, app_id):
         # the client + the hub on the same thread.
         from concurrent.futures import ThreadPoolExecutor, TimeoutError as _FT
         def _fetch_app_info():
+            # Fast bounded metadata first: cache / SteamCMD HTTP mirror.
+            try:
+                from sff.lua.metadata import fetch_app_info_fast
+                fast = fetch_app_info_fast(app_id, timeout=3.5)
+                depots_fast = (fast.get("depots") or {}) if isinstance(fast, dict) else {}
+                if any(str(d).isdigit() for d in depots_fast):
+                    return fast
+            except Exception:
+                pass
             from sff.network.steam_client import create_provider_for_current_thread as _mk
             _provider = _mk()
             # Quick mode: single bounded attempt, no re-login escalation —
@@ -181,7 +190,7 @@ def get_oureverday(dest, app_id):
         _ex = ThreadPoolExecutor(max_workers=1)
         try:
             _fut = _ex.submit(_fetch_app_info)
-            app_info = _fut.result(timeout=45)
+            app_info = _fut.result(timeout=8)
         except _FT:
             print(Fore.RED + f"Steam app-info timed out for {app_id} (CM probably down)." + Style.RESET_ALL)
             return None
@@ -693,7 +702,7 @@ def _ryuu_download_old(app_id, ryuu_key, dest, depotcache, file_type):
     if file_type == "lua":
         url = "https://generator.ryuu.lol/resellerlua"
     try:
-        resp = _ryuu_http.get(url, params=params, timeout=60, follow_redirects=True)
+        resp = _ryuu_http.get(url, params=params, timeout=25, follow_redirects=True)
     except Exception:
         return None
     if resp.status_code != 200:
@@ -716,7 +725,7 @@ def _ryuu_download_new(app_id, ryuu_key, branch="public", file_type="zip", depot
     try:
         resp = _ryuu_http.get(
             "https://generator.ryuu.lol/api/download/" + str(app_id),
-            params=params, headers=headers, timeout=60, follow_redirects=True,
+            params=params, headers=headers, timeout=25, follow_redirects=True,
         )
     except Exception:
         return None

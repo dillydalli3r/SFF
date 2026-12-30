@@ -259,6 +259,12 @@ class Settings(Enum):
         False, str,
     )
     CLOSE_TO_TRAY = SettingItem("close_to_tray", "Close button hides to tray (off = quit)", False, bool)
+    LAUNCH_ON_BOOT = SettingItem(
+        "launch_on_boot",
+        "Launch on boot minimized to the system tray",
+        False,
+        bool,
+    )
     # SteamAutoCrack default mode. When set, skips the "Apply Both vs
     # Steamless Only" picker dialog and runs that mode directly. Empty
     # string means ask every time (the default behaviour). Valid values:

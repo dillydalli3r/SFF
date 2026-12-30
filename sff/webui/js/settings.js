@@ -657,6 +657,7 @@ window.Settings = (function() {
             'setting-hide-store-images': 'hide_store_images',
             'setting-auto-update-check': 'auto_update_check',
             'setting-close-to-tray': 'close_to_tray',
+            'setting-launch-on-boot': 'launch_on_boot',
             'setting-manifest-preserve': 'manifest_preserve',
             'setting-store-show-software': 'store_show_software',
             'setting-block-nsfw': 'store_block_nsfw',
@@ -923,6 +924,7 @@ window.Settings = (function() {
                         ? 'True'
                         : closeToTray
                 );
+                _setCheckbox('setting-launch-on-boot', settings.launch_on_boot);
                 // A15: default ON unless explicitly stored as False, mirroring auto_update_check.
                 var manifestPreserve = settings.manifest_preserve;
                 _setCheckbox(
