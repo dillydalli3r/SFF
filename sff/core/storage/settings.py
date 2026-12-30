@@ -100,7 +100,10 @@ def set_setting(key, value):
     if not isinstance(value, (str, bool, dict)):
         raise ValueError("Invalid type used for set_setting")
 
-    logger.debug(f"set_setting: {key.clean_name} -> {str(value)}")
+    if key.hidden:
+        logger.debug("set_setting: %s -> <hidden>", key.clean_name)
+    else:
+        logger.debug(f"set_setting: {key.clean_name} -> {str(value)}")
     with _settings_lock:
         settings = load_all_settings()
         settings[key.key_name] = (

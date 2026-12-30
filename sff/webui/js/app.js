@@ -404,6 +404,7 @@ window.App = (function() {
                 case 'fixgame': FixGame.onPageEnter(); break;
                 case 'cloudsaves': CloudSaves.onPageEnter(); break;
                 case 'downgrade': _populateDowngradeGames(); break;
+                case 'apikeys': if (window.ApiKeys) ApiKeys.onPageEnter(); break;
                 case 'settings': Settings.onPageEnter(); break;
                 case 'linuxguide': break;  // static guide page, no dynamic module
             }

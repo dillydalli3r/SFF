@@ -955,7 +955,7 @@ class UI:
             )
         return MainReturnCode.LOOP
 
-    def process_from_store(self, app_id: str, manifest_override: dict, use_hubcap: bool, lib_path=None):
+    def process_from_store(self, app_id: str, manifest_override: dict, use_hubcap: bool, lib_path=None, source=None, branch=None, file_type=None):
         """Full download pipeline triggered from the Store tab version picker.
         Downloads game files via DepotDownloaderMod, then writes ACF so
         Steam shows a Play button instead of Update/Install.
@@ -975,13 +975,30 @@ class UI:
             return MainReturnCode.LOOP_NO_PROMPT
         saved_lua = Path.cwd() / "saved_lua"
         saved_lua.mkdir(exist_ok=True)
-        source = LuaEndpoint.HUBCAP if use_hubcap else LuaEndpoint.OUREVERYDAY
+        if source is not None:
+            selected_source = source
+        elif use_hubcap:
+            selected_source = LuaEndpoint.HUBCAP
+        else:
+            selected_source = None  # auto fallback chain
+        source_label = (
+            selected_source.value
+            if isinstance(selected_source, LuaEndpoint)
+            else (selected_source or "auto (Hubcap -> Ryuu -> fallback)")
+        )
         print(
             Fore.CYAN
-            + f"\nDownloading Lua for app {app_id} from {source.value}…"
+            + f"\nDownloading Lua for app {app_id} from {source_label}…"
             + Style.RESET_ALL
         )
-        lua_path = download_lua_direct(saved_lua, app_id, source, self.steam_path)
+        lua_path = download_lua_direct(
+            saved_lua,
+            app_id,
+            selected_source,
+            self.steam_path,
+            branch=branch,
+            file_type=file_type,
+        )
         if lua_path is None:
             print(Fore.RED + "Failed to download Lua file. Aborting." + Style.RESET_ALL)
             return MainReturnCode.LOOP_NO_PROMPT

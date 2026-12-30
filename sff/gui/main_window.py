@@ -272,6 +272,29 @@ class SFFMainWindow(QMainWindow):
         self._web_bridge = WebBridge(ui=ui, steam_path=steam_path, parent=self)
         self._web_channel.registerObject("bridge", self._web_bridge)
         self._web_view.page().setWebChannel(self._web_channel)
+
+        # Steam store-page plugin: injects "Add Via SteaMidra" next to the
+        # standalone Add to Cart button via Steam's CEF remote debugging port
+        # and serves provider quota/library status over an in-process CDP RPC
+        # channel (no localhost HTTP server, keys stay in this process).
+        self._store_plugin = None
+        try:
+            from sff.store_plugin.service import StorePluginService
+            self._store_plugin = StorePluginService(
+                ui=ui,
+                steam_path=steam_path,
+                bridge=self._web_bridge,
+                parent=self,
+            )
+            try:
+                self._web_bridge._store_plugin = self._store_plugin
+            except Exception:
+                pass
+            app = QApplication.instance()
+            if app is not None:
+                app.aboutToQuit.connect(self._store_plugin.shutdown)
+        except Exception as _store_plugin_err:
+            logger.warning("Steam store-page plugin failed to start: %s", _store_plugin_err)
         # Allow loading Steam CDN images from local file:// page
         self._web_view.page().settings().setAttribute(
             QWebEngineSettings.WebAttribute.LocalContentCanAccessRemoteUrls, True

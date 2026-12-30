@@ -56,6 +56,10 @@
                 <span class="nav-label">Linux Guide</span>
             </button>
             <div class="nav-separator"></div>
+            <button class="nav-item" data-page="apikeys" data-tooltip="Configure Hubcap & Ryuu API keys and check daily quotas">
+                <svg class="nav-icon" viewBox="0 0 24 24"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 11-7.78 7.78 5.5 5.5 0 017.78-7.78zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
+                <span class="nav-label">API Keys</span>
+            </button>
             <button class="nav-item" data-page="settings" data-tooltip="Themes, Steam path, API keys, Preferences">
                 <svg class="nav-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 01-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83-2.83l.06-.06A1.65 1.65 0 004.68 15a1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 012.83-2.83l.06.06A1.65 1.65 0 009 4.68a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 2.83l-.06.06A1.65 1.65 0 0019.4 9a1.65 1.65 0 001.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z"/></svg>
                 <span class="nav-label" data-i18n="Settings">Settings</span>
@@ -599,6 +603,26 @@ start YourGame-Shipping.exe</pre>
                 <h1>Lua Manager</h1>
                 <p class="page-subtitle">Import, manage and remove .lua files and ZIP / RAR / 7z packs. Changes apply immediately — no Steam restart needed.</p>
             </div>
+            <div class="lua-card lua-provider-search-card">
+                <div class="lua-card-head">
+                    <div>
+                        <h2 class="section-title">Search &amp; Import from Providers</h2>
+                        <p class="lua-card-sub">Search Hubcap Manifest and Ryuu's Manifests for a game and import its Lua (DLC included).</p>
+                    </div>
+                </div>
+                <div class="lua-provider-search-bar">
+                    <input type="text" id="lua-provider-search-input" class="lua-search-input" placeholder="Search game name or App ID (e.g. Portal 2 or 620)..." autocomplete="off">
+                    <select id="lua-provider-search-source" class="lua-provider-source" data-tooltip="Provider preference for the import (falls back automatically if unavailable)">
+                        <option value="auto">Auto (Hubcap → Ryuu → Free)</option>
+                        <option value="hubcap">Hubcap</option>
+                        <option value="ryuu">Ryuu</option>
+                        <option value="oureveryday">MidraEveryDay (free)</option>
+                    </select>
+                    <button id="lua-provider-search-btn" class="btn btn-primary">Search</button>
+                </div>
+                <div id="lua-provider-search-status" class="lua-provider-search-status"></div>
+                <div id="lua-provider-search-results" class="lua-provider-results"></div>
+            </div>
             <div class="lua-manager-grid">
                 <div class="lua-card" id="bulk-import-section">
                     <div class="lua-card-head">
@@ -638,7 +662,7 @@ start YourGame-Shipping.exe</pre>
                 <div class="lua-card lua-list-card">
                     <div class="lua-card-head">
                         <div>
-                            <h2 class="section-title">Imported Luas</h2>
+                            <h2 class="section-title">Added Luas &amp; DLC</h2>
                             <p id="lua-managed-count" class="lua-card-sub">Loading...</p>
                         </div>
                         <div class="lua-list-controls">
@@ -1164,6 +1188,84 @@ start YourGame-Shipping.exe</pre>
         </section>
 
         <!-- Page: Settings -->
+        <!-- Page: API Keys -->
+        <section id="page-apikeys" class="page">
+            <div class="page-header">
+                <h1>API Keys</h1>
+                <p class="page-subtitle">Connect Hubcap Manifest and Ryuu's Manifests for store-page buttons, library DLC adding and provider search. Keys are stored locally on this device and never shown again after saving.</p>
+            </div>
+            <div class="apikey-grid">
+                <div class="apikey-card" id="apikey-hubcap-card">
+                    <div class="apikey-head">
+                        <div>
+                            <h2 class="section-title">Hubcap Manifest</h2>
+                            <p class="apikey-sub">Daily-limited manifest library. Preferred first tier for automatic fallback; quota is checked before every download.</p>
+                        </div>
+                        <span class="apikey-state" id="apikey-hubcap-state">Checking…</span>
+                    </div>
+                    <div class="apikey-field">
+                        <input type="password" id="apikey-hubcap-input" placeholder="Paste Hubcap API key (smm_...)" autocomplete="off">
+                        <button class="btn btn-primary" id="apikey-hubcap-save">Save</button>
+                        <button class="btn" id="apikey-hubcap-test">Test</button>
+                    </div>
+                    <div class="apikey-quota">
+                        <div class="apikey-quota-row">
+                            <span id="apikey-hubcap-quota-text">No status yet</span>
+                            <span id="apikey-hubcap-quota-meta" class="apikey-quota-meta"></span>
+                        </div>
+                        <div class="apikey-quota-track"><div class="apikey-quota-fill" id="apikey-hubcap-quota-fill" style="width:0%"></div></div>
+                    </div>
+                    <div class="apikey-detail" id="apikey-hubcap-detail"></div>
+                    <div class="apikey-foot">
+                        <a href="https://hubcapmanifest.com/" target="_blank" class="apikey-link">hubcapmanifest.com</a>
+                        <span class="apikey-note">Bearer API key · resets daily at UTC midnight</span>
+                    </div>
+                </div>
+                <div class="apikey-card" id="apikey-ryuu-card">
+                    <div class="apikey-head">
+                        <div>
+                            <h2 class="section-title">Ryuu's Manifests</h2>
+                            <p class="apikey-sub">Premium removes daily limits; free accounts get 50 downloads/day. Premium and auth-code keys are detected automatically.</p>
+                        </div>
+                        <span class="apikey-state" id="apikey-ryuu-state">Checking…</span>
+                    </div>
+                    <div class="apikey-field">
+                        <input type="password" id="apikey-ryuu-input" placeholder="Paste Ryuu API key / auth code" autocomplete="off">
+                        <button class="btn btn-primary" id="apikey-ryuu-save">Save</button>
+                        <button class="btn" id="apikey-ryuu-test">Test</button>
+                    </div>
+                    <div class="apikey-quota">
+                        <div class="apikey-quota-row">
+                            <span id="apikey-ryuu-quota-text">No status yet</span>
+                            <span id="apikey-ryuu-quota-meta" class="apikey-quota-meta"></span>
+                        </div>
+                        <div class="apikey-quota-track"><div class="apikey-quota-fill" id="apikey-ryuu-quota-fill" style="width:0%"></div></div>
+                    </div>
+                    <div class="apikey-detail" id="apikey-ryuu-detail"></div>
+                    <div class="apikey-foot">
+                        <a href="https://generator.ryuu.lol/" target="_blank" class="apikey-link">generator.ryuu.lol</a>
+                        <span class="apikey-note">Automatic tier detection · premium is unlimited</span>
+                    </div>
+                </div>
+            </div>
+            <div class="apikey-grid apikey-grid-single" style="margin-top:16px;">
+                <div class="apikey-card" id="apikey-store-card">
+                    <div class="apikey-head">
+                        <div>
+                            <h2 class="section-title">Steam Store Page &amp; Library Integration</h2>
+                            <p class="apikey-sub">Injects "Add Via SteaMidra" next to Add to Cart and a matching DLC control into Steam library pages.</p>
+                        </div>
+                        <span class="apikey-state" id="apikey-injector-state">Checking…</span>
+                    </div>
+                    <div class="apikey-detail" id="apikey-injector-detail">Waiting for Steam status…</div>
+                    <div class="apikey-foot">
+                        <button class="btn btn-sm" id="apikey-refresh">Refresh All</button>
+                        <span class="apikey-note">If Steam was already running before SteaMidra first enabled the plugin, restart Steam once.</span>
+                    </div>
+                </div>
+            </div>
+        </section>
+
         <section id="page-settings" class="page">
             <div class="page-header">
                 <h1>Settings</h1>
@@ -2332,6 +2434,7 @@ start YourGame-Shipping.exe</pre>
     <script src="js/fixgame.js"></script>
     <script src="js/cloudsaves.js"></script>
     <script src="js/settings.js"></script>
+    <script src="js/api_keys.js"></script>
     <script src="js/bulk_import.js"></script>
     <script src="js/lua_manager.js"></script>
     <script src="js/dlc_check.js"></script>

@@ -28,12 +28,12 @@ import re
 from pathlib import Path
 from typing import Optional
 
-from sff.network.steam_client import (
-    SteamInfoProvider,
-    ParsedDLC,
-    create_provider_for_current_thread,
-)
+from typing import TYPE_CHECKING
+
 from sff.core.structs import DLCTypes
+
+if TYPE_CHECKING:  # pragma: no cover
+    from sff.network.steam_client import SteamInfoProvider
 
 logger = logging.getLogger(__name__)
 
@@ -60,11 +60,12 @@ def _existing_addappid_ids(text: str) -> set:
     return out
 
 
-def _compute_depotless_set(provider: SteamInfoProvider, parent_appid: int) -> set:
+def _compute_depotless_set(provider: "SteamInfoProvider", parent_appid: int) -> set:
     # Returns set() on every failure path. The wrapping helper treats an
     # empty set as "nothing to append" so an appinfo blip leaves the .lua
     # exactly as the provider wrote it.
     try:
+        from sff.network.steam_client import ParsedDLC
         parent_info = provider.get_single_app_info(int(parent_appid))
         if not parent_info or not isinstance(parent_info, dict):
             return set()
@@ -128,11 +129,44 @@ def _append_lines(lua_path: Path, missing_ids: list) -> int:
         return 0
 
 
+def append_store_dlcs(lua_path: Path, parent_appid) -> int:
+    """Append ``addappid(<dlc_id>)`` for every DLC listed on the Steam store.
+
+    This is the default for store-page downloads so a game added via
+    SteaMidra includes all available DLC app ids by default.  Provider Lua
+    files usually contain keyed DLC depots already; this guarantees the
+    depotless DLC/OST app ids are present too.  Never raises.
+    """
+    try:
+        if not isinstance(lua_path, Path):
+            lua_path = Path(lua_path)
+        if not lua_path.exists():
+            return 0
+        parent_id = int(parent_appid)
+        from sff.store_plugin.dlc_state import get_store_dlc_ids
+
+        dlc_ids = get_store_dlc_ids(str(parent_id))
+        if not dlc_ids:
+            return 0
+        text = lua_path.read_text(encoding="utf-8", errors="replace")
+        existing = _existing_addappid_ids(text)
+        missing = sorted(
+            int(d) for d in dlc_ids
+            if int(d) != parent_id and int(d) not in existing
+        )
+        if not missing:
+            return 0
+        return _append_lines(lua_path, missing)
+    except Exception as e:
+        logger.debug("dlc_appid_enricher: append_store_dlcs failed: %s", e)
+        return 0
+
+
 def append_depotless_dlcs(
     lua_path: Path,
     parent_appid,
     *,
-    provider: Optional[SteamInfoProvider] = None,
+    provider: Optional["SteamInfoProvider"] = None,
 ) -> int:
     """Best-effort post-save enrichment for a saved <parent>.lua file.
 
@@ -161,6 +195,7 @@ def append_depotless_dlcs(
 
     try:
         if provider is None:
+            from sff.network.steam_client import create_provider_for_current_thread
             provider = create_provider_for_current_thread()
     except Exception as e:
         logger.debug("dlc_appid_enricher: provider construction failed: %s", e)

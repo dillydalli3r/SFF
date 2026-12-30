@@ -246,21 +246,93 @@ def _depotcache_for(steam_path):
     return Path(steam_path) / "depotcache"
 
 
-def _download_from_endpoint(dest, app_id, source, steam_path=None, request_update=None):
+def _download_from_endpoint(
+    dest,
+    app_id,
+    source,
+    steam_path=None,
+    request_update=None,
+    allow_prompt=True,
+    branch=None,
+    file_type=None,
+):
     if source == LuaEndpoint.OUREVERYDAY:
         return get_oureverday(dest, app_id)
     if source == LuaEndpoint.HUBCAP:
-        return get_hubcap(dest, app_id, depotcache=_depotcache_for(steam_path))
+        return get_hubcap(
+            dest,
+            app_id,
+            depotcache=_depotcache_for(steam_path),
+            allow_prompt=allow_prompt,
+        )
     if source == LuaEndpoint.RYUU:
         return get_ryuu(
             dest,
             app_id,
             depotcache=_depotcache_for(steam_path),
             request_update=request_update,
+            branch=branch,
+            file_type=file_type,
+            allow_prompt=allow_prompt,
         )
     if source == LuaEndpoint.DEPOTBOX:
         return get_depotbox(dest, app_id)
     return None
+
+
+_PROVIDER_TO_ENDPOINT = {
+    "hubcap": LuaEndpoint.HUBCAP,
+    "ryuu": LuaEndpoint.RYUU,
+    "oureveryday": LuaEndpoint.OUREVERYDAY,
+    "depotbox": LuaEndpoint.DEPOTBOX,
+}
+
+
+def _resolve_provider_chain(source, steam_path=None):
+    """Resolve an explicit/auto source into an ordered fallback chain."""
+    from sff.lua.provider_quota import resolve_provider_order
+
+    preferred = None
+    if isinstance(source, LuaEndpoint):
+        if source == LuaEndpoint.HUBCAP:
+            preferred = "hubcap"
+        elif source == LuaEndpoint.RYUU:
+            preferred = "ryuu"
+        elif source == LuaEndpoint.OUREVERYDAY:
+            preferred = "oureveryday"
+        elif source == LuaEndpoint.DEPOTBOX:
+            preferred = "depotbox"
+        # Keep the explicit endpoint first even when quota/status lookup is
+        # unavailable; resolve_provider_order already tries it first when
+        # usable and falls back to the remaining tiers.
+    elif isinstance(source, str):
+        preferred = source or "auto"
+
+    if preferred in ("local",):
+        return []
+
+    try:
+        order = resolve_provider_order(preferred)
+    except Exception:
+        order = []
+
+    chain: list[LuaEndpoint] = []
+    # Explicit source always gets first shot, even if the cached quota check
+    # skipped it (e.g. a stale cache or a provider that was just topped up).
+    if isinstance(source, LuaEndpoint):
+        chain.append(source)
+    elif preferred and preferred not in ("auto",) and preferred in _PROVIDER_TO_ENDPOINT:
+        explicit = _PROVIDER_TO_ENDPOINT[preferred]
+        if explicit not in chain:
+            chain.append(explicit)
+    for name in order:
+        ep = _PROVIDER_TO_ENDPOINT.get(name)
+        if ep is not None and ep not in chain:
+            chain.append(ep)
+    # Always keep oureveryday as the last-resort keyless tier.
+    if LuaEndpoint.OUREVERYDAY not in chain:
+        chain.append(LuaEndpoint.OUREVERYDAY)
+    return chain
 
 
 def download_lua(dest, os_type):
@@ -283,12 +355,89 @@ def download_lua(dest, os_type):
     return LuaResult(lua_path, None, LuaChoiceReturnCode.LOOP, endpoint=source)
 
 
-def download_lua_direct(dest, app_id, source, steam_path=None, request_update=None):
-    """Download Lua for a known app_id/source pair without CLI prompts."""
-    return _download_from_endpoint(
-        dest,
-        str(app_id),
-        source,
-        steam_path=steam_path,
-        request_update=request_update,
-    )
+def download_lua_direct(
+    dest,
+    app_id,
+    source,
+    steam_path=None,
+    request_update=None,
+    fallback=True,
+    branch=None,
+    file_type=None,
+):
+    """Download Lua for a known app_id/source pair without CLI prompts.
+
+    ``source`` may be a ``LuaEndpoint`` or one of ``"auto"``/``"hubcap"``/
+    ``"ryuu"``/``"oureveryday"``.  When ``fallback`` is true the primary
+    provider is tried first and the remaining provider tiers are attempted in
+    order (explicit source -> other keyed provider -> keyless oureveryday).
+    """
+    app_id = str(app_id)
+    if not fallback:
+        return _download_from_endpoint(
+            dest,
+            app_id,
+            source,
+            steam_path=steam_path,
+            request_update=request_update,
+            allow_prompt=False,
+            branch=branch,
+            file_type=file_type,
+        )
+
+    # Map string aliases onto LuaEndpoint for the explicit first attempt.
+    endpoint_source = source
+    if isinstance(source, str):
+        endpoint_source = _PROVIDER_TO_ENDPOINT.get(source.strip().lower())
+    chain = _resolve_provider_chain(source, steam_path=steam_path)
+    if not chain:
+        # Unknown/local source: fall back to legacy single-source call.
+        return _download_from_endpoint(
+            dest,
+            app_id,
+            endpoint_source or source,
+            steam_path=steam_path,
+            request_update=request_update,
+            allow_prompt=False,
+            branch=branch,
+            file_type=file_type,
+        )
+
+    from colorama import Fore, Style
+
+    errors: list[str] = []
+    for ep in chain:
+        try:
+            lua_path = _download_from_endpoint(
+                dest,
+                app_id,
+                ep,
+                steam_path=steam_path,
+                request_update=request_update,
+                allow_prompt=False,
+                branch=branch,
+                file_type=file_type,
+            )
+        except Exception as exc:
+            logger.debug("Provider %s failed for %s: %s", ep.name, app_id, exc)
+            errors.append(f"{ep.name}: {exc}")
+            lua_path = None
+        if lua_path is not None:
+            try:
+                from sff.lua.dlc_appid_enricher import append_store_dlcs
+
+                append_store_dlcs(lua_path, app_id)
+            except Exception:
+                pass
+            if ep != chain[0]:
+                print(
+                    Fore.YELLOW
+                    + f"[fallback] {app_id} obtained from {ep.name}"
+                    + Style.RESET_ALL
+                )
+            return lua_path
+        errors.append(ep.name)
+
+    if errors:
+        logger.debug("All providers failed for %s: %s", app_id, ", ".join(errors))
+    return None

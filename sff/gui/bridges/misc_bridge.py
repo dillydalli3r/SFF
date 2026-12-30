@@ -826,9 +826,9 @@ def _bridge_ryuu_request_branch(bridge, app_id, branch):
             "No Ryuu premium API key set. Add it in Settings.", ok=False)
         return
     def _do():
-        import httpx
+        from sff.network import ryuu_http as _ryuu_http
         try:
-            resp = httpx.get(
+            resp = _ryuu_http.get(
                 "https://generator.ryuu.lol/requestbranch",
                 params={"appid": str(app_id), "branch": str(branch)},
                 headers={"X-Auth-Key": api_key},
@@ -1371,25 +1371,140 @@ from concurrent.futures import ThreadPoolExecutor as _ThreadPoolExecutor
 _DISK_POOL = _ThreadPoolExecutor(max_workers=2)
 
 def _bridge_save_ryuu_key(bridge, key):
-    """Save Ryuu API key to settings."""
+    """Save Ryuu reseller/auth_code key to settings."""
     from sff.core.storage.settings import set_setting as _set
     from sff.core.structs import Settings
     try:
-        _set(Settings.RYUU_KEY, key.strip())
+        _set(Settings.RYUU_KEY, (key or "").strip())
+        from sff.lua import provider_quota as _pq
+        _pq.invalidate_cache()
         bridge.task_finished.emit(json.dumps({"task": "ryuu_key_saved", "success": True}))
     except Exception as e:
         logger.warning("Failed to save Ryuu key: %s", e)
         bridge._emit_task_result("ryuu_key_saved", False, f"Failed to save key: {e}")
 
-def _bridge_test_ryuu_key(bridge):
-    """Probe the Ryuu test/refresh endpoint with appid=440 to verify the saved key.
 
-    Emits ``task_finished`` with task=``test_ryuu_key`` and a payload
-    shaped like ``{ok: True}``, ``{ok: False, reason: 'appid not in db'}``,
-    or ``{ok: False, status: <code>, body: <truncated_body>}``. When no
-    key is configured we return ``{ok: False, reason: 'no_api_key'}``
-    without firing any HTTP request — never send an empty ``auth_code``.
-    """
+def _bridge_save_ryuu_api_key(bridge, key):
+    """Save Ryuu premium API key to settings and refresh provider status."""
+    from sff.core.storage.settings import set_setting as _set
+    from sff.core.structs import Settings
+    try:
+        _set(Settings.RYUU_API_KEY, (key or "").strip())
+        from sff.lua import provider_quota as _pq
+        _pq.invalidate_cache()
+        bridge.task_finished.emit(json.dumps({"task": "ryuu_api_key_saved", "success": True}))
+    except Exception as e:
+        logger.warning("Failed to save Ryuu API key: %s", e)
+        bridge._emit_task_result("ryuu_api_key_saved", False, f"Failed to save key: {e}")
+
+
+def _bridge_save_hubcap_key(bridge, key):
+    """Save Hubcap API key without requiring store connection UI state."""
+    from sff.core.storage.settings import set_setting as _set, clear_setting as _clear
+    from sff.core.structs import Settings
+    key = (key or "").strip()
+    if not key:
+        bridge._emit_task_result("hubcap_key_saved", False, "API key is empty")
+        return
+    try:
+        _set(Settings.HUBCAP_KEY, key)
+        try:
+            _clear(Settings.HUBCAP_DISABLED)
+        except Exception:
+            pass
+        bridge._api_key = key
+        bridge._hubcap_unavailable = False
+        try:
+            from sff.network.store_browser import StoreApiClient
+            bridge._store_client = StoreApiClient(key)
+        except Exception:
+            bridge._store_client = None
+        from sff.lua import provider_quota as _pq
+        _pq.invalidate_cache()
+        bridge.task_finished.emit(json.dumps({
+            "task": "hubcap_key_saved",
+            "success": True,
+            "message": "Hubcap API key saved",
+        }))
+    except Exception as e:
+        logger.warning("Failed to save Hubcap key: %s", e)
+        bridge._emit_task_result("hubcap_key_saved", False, f"Failed to save key: {e}")
+
+
+def _bridge_api_key_status(bridge, force=False):
+    """Return cached/live provider statuses for the API Keys menu."""
+    def _do():
+        from sff.lua import provider_quota as _pq
+        if force:
+            _pq.invalidate_cache()
+        status = _pq.get_provider_status(force=bool(force))
+        try:
+            order = _pq.resolve_provider_order("auto", status=status)
+        except Exception:
+            order = ["hubcap", "ryuu", "oureveryday"]
+        injector = None
+        try:
+            sp = getattr(bridge, "_store_plugin", None)
+            if sp is not None:
+                injector = (sp.status_summary() or {}).get("injector")
+                if force:
+                    sp.refresh_quota()
+        except Exception:
+            pass
+        return {
+            "ok": True,
+            "hubcap": status.get("hubcap"),
+            "ryuu": status.get("ryuu"),
+            "provider_order": order,
+            "injector": injector,
+            "checked_at": status.get("checked_at"),
+        }
+
+    def _on_done(result):
+        result = result or {"ok": False, "error": "unknown"}
+        payload = {"task": "api_key_status", "success": bool(result.get("ok"))}
+        payload.update(result)
+        try:
+            bridge.task_finished.emit(json.dumps(payload))
+        except Exception:
+            pass
+
+    bridge._run_async(_do, on_done=_on_done)
+
+
+def _bridge_test_hubcap_key(bridge):
+    """Validate saved Hubcap key and return daily quota for the UI."""
+    from sff.core.storage.settings import get_setting
+    from sff.core.structs import Settings
+    key = (get_setting(Settings.HUBCAP_KEY) or "").strip()
+    if not key:
+        bridge._emit_task_result(
+            "test_hubcap_key", False, "", ok=False, reason="no_api_key"
+        )
+        return
+
+    def _do():
+        from sff.lua import provider_quota as _pq
+        st = _pq.get_hubcap_status(key)
+        out = dict(st)
+        out.pop("username", None)
+        return out
+
+    def _on_done(result):
+        result = result or {"ok": False, "error": "unknown"}
+        bridge._emit_task_result(
+            "test_hubcap_key",
+            bool(result.get("ok")),
+            result.get("message") or result.get("error") or "",
+            **{k: v for k, v in result.items() if k not in ("ok", "username")},
+            ok=bool(result.get("ok")),
+        )
+
+    bridge._run_async(_do, on_done=_on_done)
+
+
+def _bridge_test_ryuu_key(bridge):
+    """Validate saved Ryuu key (tier auto-detected) and return quota."""
     from sff.core.storage.settings import get_setting
     from sff.core.structs import Settings
 
@@ -1401,66 +1516,114 @@ def _bridge_test_ryuu_key(bridge):
         return
 
     def _do():
-        import httpx as _httpx
-        # Try old endpoint first (auth_code param, normal users)
-        try:
-            resp = _httpx.get("https://generator.ryuu.lol/resellerrequestupdate",
-                params={"appid": "440", "auth_code": key}, timeout=30, follow_redirects=True)
-            if resp.status_code == 200:
-                return {"ok": True}
-        except Exception:
-            pass
-        # Fall back to new endpoint (X-Auth-Key header, premium users)
-        try:
-            resp = _httpx.get("https://generator.ryuu.lol/requestupdate",
-                params={"appid": "440"}, headers={"X-Auth-Key": key}, timeout=30, follow_redirects=True)
-        except Exception as e:
-            return {"ok": False, "error": str(e)}
-        if resp.status_code == 200:
-            return {"ok": True}
-        if resp.status_code == 400:
-            return {"ok": False, "reason": "appid not in db"}
-        return {
-            "ok": False,
-            "status": resp.status_code,
-            "body": (resp.text or "")[:4096],
-        }
+        from sff.lua import provider_quota as _pq
+        st = _pq.get_ryuu_quota(key)
+        out = dict(st)
+        out.pop("username", None)
+        out.pop("keys", None)
+        out.pop("user_id", None)
+        return out
 
     def _on_done(result):
         result = result or {"ok": False, "error": "unknown"}
+        payload_extra = {
+            k: v for k, v in result.items()
+            if k not in ("ok", "username", "user_id", "keys")
+        }
+        if not result.get("ok"):
+            payload_extra.setdefault("reason", result.get("code") or "invalid")
+            payload_extra.setdefault("error", result.get("message") or "")
         bridge._emit_task_result(
             "test_ryuu_key",
             bool(result.get("ok")),
-            "",
-            **{k: v for k, v in result.items() if k != "ok"},
+            result.get("message") or result.get("error") or "",
+            **payload_extra,
             ok=bool(result.get("ok")),
         )
 
     bridge._run_async(_do, on_done=_on_done)
 
+
 def _bridge_test_ryuu_api_key(bridge):
-    """Test the premium Ryuu API key (X-Auth-Key header) against the requestupdate endpoint."""
+    """Validate saved Ryuu premium API key (tier auto-detected) and return quota."""
     from sff.core.storage.settings import get_setting
     from sff.core.structs import Settings
     key = (get_setting(Settings.RYUU_API_KEY) or "").strip()
     if not key:
         bridge._emit_task_result("test_ryuu_api_key", False, "", ok=False, reason="no_api_key")
         return
+
     def _do():
-        import httpx as _httpx
-        try:
-            resp = _httpx.get("https://generator.ryuu.lol/requestupdate",
-                params={"appid": "440"}, headers={"X-Auth-Key": key}, timeout=30, follow_redirects=True)
-            if resp.status_code == 200:
-                return {"ok": True}
-            return {"ok": False, "status": resp.status_code, "body": (resp.text or "")[:4096]}
-        except Exception as e:
-            return {"ok": False, "error": str(e)}
+        from sff.lua import provider_quota as _pq
+        st = _pq.get_ryuu_quota(key)
+        out = dict(st)
+        out.pop("username", None)
+        out.pop("keys", None)
+        out.pop("user_id", None)
+        return out
+
     def _on_done(result):
         result = result or {"ok": False, "error": "unknown"}
-        bridge._emit_task_result("test_ryuu_api_key", bool(result.get("ok")), "",
-            **{k: v for k, v in result.items() if k != "ok"}, ok=bool(result.get("ok")))
+        payload_extra = {
+            k: v for k, v in result.items()
+            if k not in ("ok", "username", "user_id", "keys")
+        }
+        if not result.get("ok"):
+            payload_extra.setdefault("reason", result.get("code") or "invalid")
+            payload_extra.setdefault("error", result.get("message") or "")
+        bridge._emit_task_result(
+            "test_ryuu_api_key",
+            bool(result.get("ok")),
+            result.get("message") or result.get("error") or "",
+            **payload_extra,
+            ok=bool(result.get("ok")),
+        )
+
     bridge._run_async(_do, on_done=_on_done)
+
+def _bridge_resolve_dlc_names(bridge, ids_json):
+    """Resolve friendly names for DLC app ids in the background."""
+    def _do():
+        ids = []
+        try:
+            data = json.loads(ids_json or "[]")
+            if isinstance(data, list):
+                ids = [str(x) for x in data]
+        except Exception:
+            ids = []
+        from sff.store_plugin.dlc_state import resolve_dlc_names
+        names = resolve_dlc_names(ids)
+        return {"ok": True, "names": names}
+
+    def _on_done(result):
+        result = result or {"ok": False, "names": {}}
+        payload = {"task": "dlc_names", "success": bool(result.get("ok"))}
+        payload.update(result)
+        try:
+            bridge.task_finished.emit(json.dumps(payload))
+        except Exception:
+            pass
+
+    bridge._run_async(_do, on_done=_on_done)
+
+
+def _bridge_search_provider_games(bridge, query, source="auto"):
+    """Search Hubcap + Ryuu for importable Lua games (async)."""
+    def _do():
+        from sff.lua.provider_search import search_provider_games
+        return search_provider_games(str(query or ""), str(source or "auto"))
+
+    def _on_done(result):
+        result = result or {"ok": False, "error": "Search failed"}
+        payload = {"task": "provider_search", "success": bool(result.get("ok"))}
+        payload.update(result)
+        try:
+            bridge.task_finished.emit(json.dumps(payload))
+        except Exception:
+            pass
+
+    bridge._run_async(_do, on_done=_on_done)
+
 
 def _bridge_get_stored_api_key(bridge):
     """Returns saved API key from settings (may be empty)."""

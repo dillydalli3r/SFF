@@ -29,6 +29,8 @@ import httpx
 
 from colorama import Fore, Style
 
+from sff.network import ryuu_http as _ryuu_http
+
 from sff.network.http_utils import download_to_tempfile, get_request
 from sff.lua.generator import LuaDlc, render_grouped_lua
 from sff.lua.provider import download_provider_update, load_provider, update_cache_from_lua_bytes
@@ -337,7 +339,7 @@ def get_oureverday(dest, app_id):
     return lua_path
 
 
-def get_hubcap(dest, app_id, depotcache = None, hubcap_key = None):
+def get_hubcap(dest, app_id, depotcache = None, hubcap_key = None, allow_prompt = True):
     if not app_id or not str(app_id).strip().isdigit():
         print(Fore.RED + f"Invalid App ID: '{app_id}'" + Style.RESET_ALL)
         return None
@@ -350,6 +352,9 @@ def get_hubcap(dest, app_id, depotcache = None, hubcap_key = None):
         if hubcap_key:
             pass  # pre-validated key passed in — skip prompt/validation
         elif not (hubcap_key := get_setting(Settings.HUBCAP_KEY)):
+            if not allow_prompt:
+                print(Fore.YELLOW + "No Hubcap API key configured — skipping Hubcap." + Style.RESET_ALL)
+                return None
             hubcap_key = prompt_secret(
                 "Paste your Hubcap API key here: ",
                 lambda x: x.startswith("smm"),
@@ -385,6 +390,8 @@ def get_hubcap(dest, app_id, depotcache = None, hubcap_key = None):
             return None
         if stats_resp.status_code == 401:
             print(Fore.RED + "\nHubcap API key is invalid or expired." + Style.RESET_ALL)
+            if not allow_prompt:
+                return None
             _attempts += 1
             if _attempts >= _max_attempts:
                 print(Fore.YELLOW + f"Max API key entry attempts ({_max_attempts}) reached. Please update your key in Settings." + Style.RESET_ALL)
@@ -429,7 +436,18 @@ def get_hubcap(dest, app_id, depotcache = None, hubcap_key = None):
         break
 
     usage = data.get("daily_usage")
-    limit = data.get("daily_limit")
+    # Mirror provider_quota.get_hubcap_status: custom limits override the
+    # role default, otherwise prefer daily_limit and fall back to role limit.
+    _custom_limit = data.get("custom_api_limit")
+    _role_limit = data.get("role_daily_limit")
+    if data.get("using_custom_api_limit") and isinstance(_custom_limit, int):
+        limit = _custom_limit
+    elif isinstance(data.get("daily_limit"), int):
+        limit = data.get("daily_limit")
+    elif isinstance(_role_limit, int):
+        limit = _role_limit
+    else:
+        limit = data.get("daily_limit")
     state = data.get("can_make_requests")
 
     if not state:
@@ -503,8 +521,9 @@ def get_hubcap(dest, app_id, depotcache = None, hubcap_key = None):
                 f.write(lua_bytes)
             _update_fallback_depotkeys(lua_bytes)
             try:
-                from sff.lua.dlc_appid_enricher import append_depotless_dlcs
+                from sff.lua.dlc_appid_enricher import append_depotless_dlcs, append_store_dlcs
                 appended = append_depotless_dlcs(lua_path, app_id)
+                append_store_dlcs(lua_path, app_id)
                 if appended:
                     logger.debug(
                         "hubcap: appended %d depotless dlc line(s) for %s",
@@ -516,7 +535,28 @@ def get_hubcap(dest, app_id, depotcache = None, hubcap_key = None):
         return None
 
 
-def get_ryuu(dest, app_id, depotcache=None, request_update=None, branch=None, file_type=None):
+def get_ryuu(
+    dest,
+    app_id,
+    depotcache=None,
+    request_update=None,
+    branch=None,
+    file_type=None,
+    ryuu_key=None,
+    ryuu_api_key=None,
+    allow_prompt=True,
+):
+    """Download a Lua from Ryuu, using both key tiers and both endpoints.
+
+    Ryuu has two API key tiers:
+      * premium key -> ``/api/download/<appid>`` with ``X-Auth-Key``
+      * auth_code / reseller key -> ``/secure_download?auth_code=...``
+
+    In non-interactive mode (GUI/store plugin) both configured keys are tried
+    with both endpoints in tier-appropriate order, and no prompt is ever
+    shown.  In CLI mode an invalid/missing key can still be replaced via
+    prompt.  Neither the key nor any prompt message is logged.
+    """
     if not app_id or not str(app_id).strip().isdigit():
         print(Fore.RED + f"Invalid App ID: '{app_id}'" + Style.RESET_ALL)
         return None
@@ -524,26 +564,26 @@ def get_ryuu(dest, app_id, depotcache=None, request_update=None, branch=None, fi
     branch = (branch or "").strip() or "public"
     file_type = (file_type or "").strip().lower() or "zip"
 
+    if ryuu_key or ryuu_api_key:
+        premium_key = (ryuu_api_key or "").strip()
+        reseller_key = (ryuu_key or "").strip()
+    else:
+        reseller_key = (get_setting(Settings.RYUU_KEY) or "").strip()
+        premium_key = (get_setting(Settings.RYUU_API_KEY) or "").strip()
+
+    if not allow_prompt:
+        return _try_ryuu_download(
+            dest, app_id, premium_key, reseller_key, depotcache, branch, file_type
+        )
+
     max_attempts = 3
     attempt = 0
     while attempt < max_attempts:
-        reseller_key = get_setting(Settings.RYUU_KEY) or ""
-        premium_key = get_setting(Settings.RYUU_API_KEY) or ""
-        is_premium = False
+        # Reload from settings each loop in case the user pasted a new key.
+        reseller_key = (get_setting(Settings.RYUU_KEY) or "").strip()
+        premium_key = (get_setting(Settings.RYUU_API_KEY) or "").strip()
 
-        if reseller_key and premium_key:
-            choice = prompt_select(
-                "Which Ryuu key type do you want to use?",
-                [("Reseller (auth_code)", "reseller"),
-                 ("Premium (X-Auth-Key)", "premium")],
-                cancellable=False,
-            )
-            is_premium = (choice == "premium")
-        elif premium_key:
-            is_premium = True
-        elif reseller_key:
-            is_premium = False
-        else:
+        if not reseller_key and not premium_key:
             choice = prompt_select(
                 "What type of Ryuu key do you have?",
                 [("Reseller key", "reseller"),
@@ -552,46 +592,39 @@ def get_ryuu(dest, app_id, depotcache=None, request_update=None, branch=None, fi
             )
             if choice is None:
                 return None
-            is_premium = (choice == "premium")
-
-        ryuu_key = premium_key if is_premium else reseller_key
-        if not ryuu_key:
+            is_premium = choice == "premium"
             prompt_msg = (
                 "Paste your Ryuu premium API key:"
-                if is_premium else
-                "Paste your Ryuu reseller key:"
+                if is_premium
+                else "Paste your Ryuu reseller key:"
             )
-            ryuu_key = prompt_secret(
+            entered = prompt_secret(
                 prompt_msg,
                 lambda x: bool(x.strip()),
                 "API key cannot be empty.",
                 long_instruction="Contact Ryuu staff to get an API key.",
             ).strip()
-            if not ryuu_key:
+            if not entered:
                 return None
             if is_premium:
-                set_setting(Settings.RYUU_API_KEY, ryuu_key)
+                premium_key = entered
+                set_setting(Settings.RYUU_API_KEY, entered)
             else:
-                set_setting(Settings.RYUU_KEY, ryuu_key)
+                reseller_key = entered
+                set_setting(Settings.RYUU_KEY, entered)
 
-        # Route to correct endpoint based on type
-        if is_premium:
-            lua_bytes = _ryuu_download_new(app_id, ryuu_key, branch, file_type)
-        else:
-            lua_bytes = _ryuu_download_old(app_id, ryuu_key, dest, depotcache, file_type)
-        if lua_bytes is not None:
-            return _ryuu_save_lua(lua_bytes, dest, app_id)
-
-        # If chosen endpoint failed, try the other one
-        if is_premium:
-            lua_bytes = _ryuu_download_old(app_id, ryuu_key, dest, depotcache, file_type)
-        else:
-            lua_bytes = _ryuu_download_new(app_id, ryuu_key, branch, file_type)
-        if lua_bytes is not None:
-            return _ryuu_save_lua(lua_bytes, dest, app_id)
+        lua_path = _try_ryuu_download(
+            dest, app_id, premium_key, reseller_key, depotcache, branch, file_type
+        )
+        if lua_path is not None:
+            return lua_path
 
         attempt += 1
-        print(Fore.RED + f"ryuu: both endpoints failed (Attempt {attempt}/{max_attempts})" + Style.RESET_ALL)
+        print(
+            Fore.RED
+            + f"ryuu: all key/endpoint combinations failed (Attempt {attempt}/{max_attempts})"
+            + Style.RESET_ALL
+        )
         if attempt >= max_attempts:
             print(Fore.RED + "Ryuu: Max attempts reached. Check your API key in Settings." + Style.RESET_ALL)
             return None
@@ -603,6 +636,47 @@ def get_ryuu(dest, app_id, depotcache=None, request_update=None, branch=None, fi
     return None
 
 
+def _try_ryuu_download(dest, app_id, premium_key, reseller_key, depotcache, branch, file_type):
+    """Try each configured key against both Ryuu endpoints once.
+
+    Premium keys try the new X-Auth-Key endpoint first; auth_code/reseller
+    keys try the legacy auth_code endpoint first.  The opposite endpoint is
+    always tried as a fallback because Ryuu has historically accepted both
+    key shapes on either endpoint.
+    """
+    attempts: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+
+    def _add(key: str, endpoint: str):
+        if not key:
+            return
+        token = (key, endpoint)
+        if token in seen:
+            return
+        seen.add(token)
+        attempts.append(token)
+
+    if premium_key:
+        _add(premium_key, "new")
+        _add(premium_key, "old")
+    if reseller_key and reseller_key != premium_key:
+        _add(reseller_key, "old")
+        _add(reseller_key, "new")
+
+    if not attempts:
+        print(Fore.YELLOW + "No Ryuu API key configured — skipping Ryuu." + Style.RESET_ALL)
+        return None
+
+    for key, endpoint in attempts:
+        if endpoint == "new":
+            lua_bytes = _ryuu_download_new(app_id, key, branch, file_type, depotcache=depotcache)
+        else:
+            lua_bytes = _ryuu_download_old(app_id, key, dest, depotcache, file_type)
+        if lua_bytes is not None:
+            return _ryuu_save_lua(lua_bytes, dest, app_id)
+    return None
+
+
 def _ryuu_download_old(app_id, ryuu_key, dest, depotcache, file_type):
     """Old endpoint: auth_code URL param. Works for normal users."""
     url = "https://generator.ryuu.lol/secure_download"
@@ -610,7 +684,7 @@ def _ryuu_download_old(app_id, ryuu_key, dest, depotcache, file_type):
     if file_type == "lua":
         url = "https://generator.ryuu.lol/resellerlua"
     try:
-        resp = httpx.get(url, params=params, timeout=60, follow_redirects=True)
+        resp = _ryuu_http.get(url, params=params, timeout=60, follow_redirects=True)
     except Exception:
         return None
     if resp.status_code != 200:
@@ -618,14 +692,20 @@ def _ryuu_download_old(app_id, ryuu_key, dest, depotcache, file_type):
     return _ryuu_extract_lua(resp, depotcache, file_type)
 
 
-def _ryuu_download_new(app_id, ryuu_key, branch="public", file_type="zip"):
+def _ryuu_download_new(app_id, ryuu_key, branch="public", file_type="zip", depotcache=None):
     """New endpoint: X-Auth-Key header. Works for premium users."""
     headers = {"X-Auth-Key": ryuu_key}
-    params: dict = {"branch": branch}
+    params: dict = {}
+    # The premium endpoint returns 404 {"error":"Game not found"} when the
+    # default branch is sent explicitly as branch=public; omit it for public
+    # downloads and only send branch for non-public branch zips.
+    branch_clean = (branch or "").strip()
+    if branch_clean and branch_clean.lower() != "public":
+        params["branch"] = branch_clean
     if file_type != "zip":
         params["file_type"] = file_type
     try:
-        resp = httpx.get(
+        resp = _ryuu_http.get(
             "https://generator.ryuu.lol/api/download/" + str(app_id),
             params=params, headers=headers, timeout=60, follow_redirects=True,
         )
@@ -633,7 +713,7 @@ def _ryuu_download_new(app_id, ryuu_key, branch="public", file_type="zip"):
         return None
     if resp.status_code != 200:
         return None
-    return _ryuu_extract_lua(resp, None, file_type)
+    return _ryuu_extract_lua(resp, depotcache, file_type)
 
 
 def _ryuu_extract_lua(resp, depotcache, file_type):
@@ -651,8 +731,9 @@ def _ryuu_save_lua(lua_bytes, dest, app_id):
         f.write(lua_bytes)
     _update_fallback_depotkeys(lua_bytes)
     try:
-        from sff.lua.dlc_appid_enricher import append_depotless_dlcs
+        from sff.lua.dlc_appid_enricher import append_depotless_dlcs, append_store_dlcs
         append_depotless_dlcs(lua_path, app_id)
+        append_store_dlcs(lua_path, app_id)
     except Exception:
         pass
     print(Fore.GREEN + f"[OK] Ryuu: Downloaded Lua for {app_id}" + Style.RESET_ALL)

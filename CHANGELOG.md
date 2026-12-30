@@ -1,3 +1,20 @@
+## 2.8.0
+
+### New
+
+* **Steam store-page "Add Via SteaMidra" button** — injected next to the standalone Add to Cart button (never bundle sections) via Steam's CEF remote-debugging port. Shows provider quotas live, detects Steam library ownership, and adds missing DLC from owned game pages.
+* **Steam library DLC integration** — library game pages get an "Add DLC Via SteaMidra" control in the DLC section header; it lists missing DLC and adds them without re-downloading the base game.
+* **Store downloads include all available DLC by default** — Hubcap/Ryuu/fallback Lua files are enriched with the Steam store DLC app ids before installation.
+* **API Keys page** — dedicated menu for Hubcap and Ryuu keys with live validation, tier detection (Ryuu Premium = unlimited), daily remaining quota bars, and Steam integration status.
+* **Provider Lua search in Lua Manager** — search Hubcap Manifest and Ryuu's Manifests with the same two API keys and import games directly (automatic fallback tiers). Includes `ryuu_games.json` caching and DNS-over-HTTPS fallback for stale Ryuu DNS records.
+* **Lua Manager shows all installed Steam games/apps/DLC** — clearly separates games fully imported via SteaMidra from already-owned library games that only had DLC added via SteaMidra, and lists each DLC with the specific `.lua` file(s) that provide it.
+
+### Fixed
+
+* **Ryuu quota + tiers** — `/api/verify_auth_key` auto-detects Premium/Reseller/Free; Premium is reported as unlimited, free accounts show the real `download_count` remaining out of 50; keys are tried across both API endpoints as fallbacks.
+* **Hubcap quota** — daily remaining honours custom vs role limits and is checked before downloads; auto fallback skips exhausted/invalid providers (Hubcap → Ryuu → free fallback).
+* **Hidden settings logging** — API keys are no longer written in plaintext to debug logs.
+
 # Changelog
 
 ## 2.7.4

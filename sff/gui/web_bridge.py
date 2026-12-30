@@ -172,7 +172,13 @@ from sff.gui.bridges.misc_bridge import (
     _bridge_restart_steam,
     _bridge_run_bulk_import,
     _bridge_ryuu_request_branch,
+    _bridge_resolve_dlc_names,
+    _bridge_search_provider_games,
+    _bridge_api_key_status,
+    _bridge_save_hubcap_key,
+    _bridge_save_ryuu_api_key,
     _bridge_save_ryuu_key,
+    _bridge_test_hubcap_key,
     _bridge_set_active_library,
     _bridge_set_custom_background,
     _bridge_set_game_update_check,
@@ -1113,7 +1119,7 @@ class WebBridge(QObject):
             elif source == "depotbox":
                 selected_source = LuaEndpoint.DEPOTBOX
             else:
-                selected_source = LuaEndpoint.HUBCAP if self._api_key else LuaEndpoint.OUREVERYDAY
+                selected_source = None
             # Download lua into the per-user backup folder, NOT into
             # <steam>/config/. install_lua_to_steam then copies it into
             # <steam>/config/stplug-in/. Writing to <steam>/config/ directly
@@ -1249,7 +1255,7 @@ class WebBridge(QObject):
             }))
             return False
 
-    def _run_linux_fastest(self, app_id):
+    def _run_linux_fastest(self, app_id, source='', request_update=False, branch='', file_type=''):
         """Wraps process_from_store; distinguishes real, partial, and no-sls runs."""
         # Refuse to run when SLSSteam is not initialized; the old code returned
         # silently and the UI rendered 100% complete despite no work happening.
@@ -1287,6 +1293,9 @@ class WebBridge(QObject):
                 manifest_override=manifest_override,
                 use_hubcap=bool(self._api_key),
                 lib_path=lib_override,
+                source=(source or None),
+                branch=branch or None,
+                file_type=file_type or None,
             )
 
             # process_from_store on Linux + sls_man writes ACF and the library
@@ -2171,8 +2180,28 @@ class WebBridge(QObject):
     def store_disconnect(self):
         return _bridge_store_disconnect(self)
     @pyqtSlot(str)
+    def save_hubcap_key(self, key):
+        return _bridge_save_hubcap_key(self, key)
+    @pyqtSlot(str)
     def save_ryuu_key(self, key):
         return _bridge_save_ryuu_key(self, key)
+    @pyqtSlot(str)
+    def save_ryuu_api_key(self, key):
+        return _bridge_save_ryuu_api_key(self, key)
+    @pyqtSlot(bool)
+    @pyqtSlot()
+    def get_api_key_status(self, force=False):
+        return _bridge_api_key_status(self, bool(force))
+    @pyqtSlot()
+    def test_hubcap_key(self):
+        return _bridge_test_hubcap_key(self)
+    @pyqtSlot(str, str)
+    @pyqtSlot(str)
+    def search_provider_games(self, query, source="auto"):
+        return _bridge_search_provider_games(self, query, source)
+    @pyqtSlot(str)
+    def resolve_dlc_names(self, ids_json):
+        return _bridge_resolve_dlc_names(self, ids_json)
     @pyqtSlot()
     def test_ryuu_key(self):
         return _bridge_test_ryuu_key(self)

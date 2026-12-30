@@ -314,7 +314,15 @@ class SLSManager(AppInjectionManager):
                         "This game has pre-installed DLCs that aren't "
                         "in the AppList."
                     )
-                    if prompt_confirm("Do you want to add these to the AppList?"):
+                    if auto_add_depot_dlcs:
+                        print(
+                            Fore.YELLOW
+                            + f"Auto-adding {len(unowned_non_depot_dlcs)} DLC ID(s) to AppList: "
+                            + ", ".join(str(x) for x in unowned_non_depot_dlcs)
+                            + Style.RESET_ALL
+                        )
+                        self.add_ids(unowned_non_depot_dlcs, skip_check=False)
+                    elif prompt_confirm("Do you want to add these to the AppList?"):
                         self.add_ids(unowned_non_depot_dlcs, skip_check=False)
                 elif len(unowned_non_depot_dlcs) == 0 and non_depot_dlc_count > 0:
                     print("All pre-installed DLCs are already enabled.")

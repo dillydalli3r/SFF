@@ -346,8 +346,39 @@ def _count_manifests_ready(steam_path, depots: set[str]) -> int:
     return len(found)
 
 
+def _installed_app_ids(steam_path) -> list[str]:
+    """Return every app id that has an appmanifest_*.acf in Steam libraries."""
+    if not steam_path:
+        return []
+    ids: list[str] = []
+    seen: set[str] = set()
+    libs: list[Path] = []
+    try:
+        from sff.core.storage.vdf import get_steam_libs
+        libs.extend(Path(x) for x in get_steam_libs(steam_path))
+    except Exception:
+        pass
+    libs.append(Path(steam_path))
+    for lib in libs:
+        for base in (lib / "steamapps", lib):
+            try:
+                if not base.is_dir():
+                    continue
+                for acf in base.glob("appmanifest_*.acf"):
+                    m = re.match(r"appmanifest_(\d+)\.acf$", acf.name)
+                    if not m:
+                        continue
+                    aid = m.group(1)
+                    if aid not in seen:
+                        seen.add(aid)
+                        ids.append(aid)
+            except Exception:
+                continue
+    return ids
+
+
 def list_managed_luas(steam_path=None) -> list[dict]:
-    """Return JSON-serialisable records for every imported/managed Lua."""
+    """Return JSON-serialisable records for imported Luas, installed apps and DLC."""
     records: dict[str, dict] = {}
     lua_files = _iter_lua_files(steam_path)
     for app_id, path, source in lua_files:
@@ -389,6 +420,30 @@ def list_managed_luas(steam_path=None) -> list[dict]:
             "sls_comment": comment,
         }
 
+    # DLC map from SLSsteam DlcData + keyless addappid lines in local Luas.
+    try:
+        from sff.store_plugin import dlc_state as _dlc_state
+        dlc_map = _dlc_state.get_local_dlc_map(steam_path)
+        addappid_info = _dlc_state.get_lua_addappid_info(steam_path)
+    except Exception:
+        _dlc_state = None
+        dlc_map = {}
+        addappid_info = {}
+
+    reverse_dlc_parent: dict[str, str] = {}
+    for parent, children in dlc_map.items():
+        for child in children:
+            if str(child) != str(parent):
+                reverse_dlc_parent[str(child)] = str(parent)
+
+    # Installed ACFs cache for DLC entries.
+    acf_cache: dict[str, list[dict]] = {}
+
+    def _acfs_for(aid: str) -> list[dict]:
+        if aid not in acf_cache:
+            acf_cache[aid] = _acf_info_for_app(steam_path, aid)
+        return acf_cache[aid]
+
     out: list[dict] = []
     for app_id, rec in records.items():
         text = rec.get("lua_text", "") or ""
@@ -405,7 +460,7 @@ def list_managed_luas(steam_path=None) -> list[dict]:
             # Fall back to raw addappid lines so stale/broken Lua is still
             # removable.
             depots = list(dict.fromkeys(_ADDAPPID_ANY_RE.findall(text)))
-        acfs = _acf_info_for_app(steam_path, app_id)
+        acfs = _acfs_for(app_id)
         acf = acfs[0] if acfs else None
         name = ""
         if acf and acf.get("name"):
@@ -422,9 +477,13 @@ def list_managed_luas(steam_path=None) -> list[dict]:
             name = f"App {app_id}"
 
         key_count = 0
+        base_keyed_depots = set()
         if parsed is not None:
             try:
-                key_count = sum(1 for p in parsed.depots if str(getattr(p, "decryption_key", "") or ""))
+                for p in parsed.depots:
+                    if str(getattr(p, "decryption_key", "") or ""):
+                        key_count += 1
+                        base_keyed_depots.add(str(p.depot_id))
             except Exception:
                 key_count = 0
         in_sls = app_id in sls_apps
@@ -432,14 +491,100 @@ def list_managed_luas(steam_path=None) -> list[dict]:
         if in_sls and "slssteam" not in sources:
             sources.append("slssteam")
 
+        # Enrich with DLC list and each DLC's specific Lua file(s).
+        dlc_entries: list[dict] = []
+        for child in sorted(dlc_map.get(str(app_id), set())):
+            cid = str(child)
+            if cid == str(app_id):
+                continue
+            clua_paths: list[str] = []
+            if _dlc_state is not None:
+                try:
+                    clua_paths = _dlc_state.find_dlc_lua_paths(
+                        steam_path, cid, str(app_id), addappid_info
+                    )
+                except Exception:
+                    clua_paths = []
+            if not clua_paths and cid in records and rec.get("lua_path"):
+                # DLC has its own saved/stplug Lua record.
+                clua_paths = list(records[cid].get("files") or [])
+            c_acfs = _acfs_for(cid)
+            c_name = ""
+            if c_acfs and c_acfs[0].get("name"):
+                c_name = c_acfs[0]["name"]
+            if not c_name and _dlc_state is not None:
+                try:
+                    c_name = str(_dlc_state.get_dlc_name(cid) or "")
+                except Exception:
+                    c_name = ""
+            if not c_name:
+                try:
+                    from sff.lua.metadata import cached_game_name
+                    c_name = str(cached_game_name(cid) or "")
+                except Exception:
+                    c_name = ""
+            if not c_name:
+                c_name = f"DLC {cid}"
+            dlc_entries.append({
+                "app_id": cid,
+                "name": c_name,
+                "lua_path": clua_paths[0] if clua_paths else "",
+                "lua_paths": clua_paths,
+                "lua_files": [Path(p).name for p in clua_paths],
+                "managed": bool(clua_paths or cid in sls_apps or cid in records),
+                "installed": bool(c_acfs),
+                "in_slssteam": cid in sls_apps,
+                "in_lua": bool(clua_paths),
+            })
+
+        # Also reflect DLC rows stored as separate managed Lua records.
+        if not dlc_entries:
+            for cid, parent in reverse_dlc_parent.items():
+                if str(parent) == str(app_id) and cid in records:
+                    c_rec = records[cid]
+                    dlc_entries.append({
+                        "app_id": cid,
+                        "name": c_rec.get("name") or f"DLC {cid}",
+                        "lua_path": c_rec.get("lua_path") or "",
+                        "lua_paths": list(c_rec.get("files") or []),
+                        "lua_files": [Path(p).name for p in (c_rec.get("files") or [])],
+                        "managed": True,
+                        "installed": bool(_acfs_for(cid)),
+                        "in_slssteam": cid in sls_apps,
+                        "in_lua": True,
+                    })
+
+        has_saved = "saved_lua" in rec.get("sources", [])
+        has_stplug = "stplug-in" in rec.get("sources", [])
+        is_dlc_record = str(app_id) in reverse_dlc_parent
+        parent_id = reverse_dlc_parent.get(str(app_id), "")
+
+        if is_dlc_record:
+            kind = "dlc"
+            kind_label = "DLC"
+        elif has_saved:
+            kind = "imported"
+            kind_label = "Imported via SteaMidra"
+        elif dlc_entries and (has_stplug or in_sls) and (acf or has_stplug):
+            # A library/owned title whose Lua was only created/updated to add
+            # DLC (usually keyless addappid(parent) + DLC lines, no saved_lua).
+            kind = "dlc_added"
+            kind_label = "Library game · DLC added via SteaMidra"
+        elif has_stplug:
+            kind = "managed_lua"
+            kind_label = "Managed Lua (no saved backup)"
+        else:
+            kind = "stale_sls"
+            kind_label = "SteaMidra library entry"
+
         out.append({
             "app_id": str(app_id),
             "name": name,
             "sources": sorted(sources),
             "lua_path": rec.get("lua_path") or "",
             "files": rec.get("files") or [],
-            "has_saved_lua": "saved_lua" in rec.get("sources", []),
-            "has_stplug_lua": "stplug-in" in rec.get("sources", []),
+            "has_saved_lua": has_saved,
+            "has_stplug_lua": has_stplug,
             "in_slssteam": bool(in_sls),
             "depot_count": len(depots),
             "key_count": key_count,
@@ -452,10 +597,27 @@ def list_managed_luas(steam_path=None) -> list[dict]:
             "size_on_disk": acf.get("size_on_disk", 0) if acf else 0,
             "mtime": float(rec.get("mtime") or 0.0),
             "updated_at": time.strftime("%Y-%m-%d %H:%M", time.localtime(rec.get("mtime") or 0)) if rec.get("mtime") else "",
+            "kind": kind,
+            "kind_label": kind_label,
+            "is_dlc": is_dlc_record,
+            "parent_app_id": parent_id,
+            "dlc_count": len(dlc_entries),
+            "dlc_ids": [e["app_id"] for e in dlc_entries],
+            "dlc_entries": dlc_entries,
+            "dlc_lua_files": sorted({
+                p for e in dlc_entries for p in (e.get("lua_paths") or [])
+            }),
         })
 
-    out.sort(key=lambda r: (r.get("name") or "").lower())
-    return out
+    # Hide standalone DLC child records when their parent is already listed
+    # (the DLC + its LUA path is shown inside the parent card). Keep orphans.
+    parent_ids = {r["app_id"] for r in out if not r.get("is_dlc")}
+    filtered = [
+        r for r in out
+        if not r.get("is_dlc") or not r.get("parent_app_id") or r.get("parent_app_id") not in parent_ids
+    ]
+    filtered.sort(key=lambda r: (r.get("name") or "").lower())
+    return filtered
 
 
 def _all_addappid_in_file(path: Path) -> set[str]:

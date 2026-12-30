@@ -190,9 +190,23 @@ def _bridge_download_game_with_source(bridge, app_id, source, request_update='0'
         if source == "local":
             return _bridge_run_local_import(bridge, app_id, lua_path, manifest_folder)
         if sys.platform == "win32":
-            return _bridge_run_windows_fastest(bridge, app_id, source=source, request_update=(request_update == '1'), branch=branch, file_type=file_type)
+            return _bridge_run_windows_fastest(
+                bridge,
+                app_id,
+                source=source,
+                request_update=(request_update == '1'),
+                branch=branch,
+                file_type=file_type,
+            )
         else:
-            return _bridge_run_linux_fastest(bridge, app_id)
+            return _bridge_run_linux_fastest(
+                bridge,
+                app_id,
+                source=source,
+                request_update=(request_update == '1'),
+                branch=branch,
+                file_type=file_type,
+            )
 
     def _on_done(result):
         success = result is True
@@ -422,7 +436,9 @@ def _bridge_run_windows_fastest(bridge, app_id, source='', request_update=False,
         elif source == "depotbox":
             selected_source = LuaEndpoint.DEPOTBOX
         else:
-            selected_source = LuaEndpoint.HUBCAP if bridge._api_key else LuaEndpoint.OUREVERYDAY
+            # Auto/empty source: download_lua_direct resolves the provider
+            # fallback chain from configured keys + live daily quota.
+            selected_source = None
         # Download lua into the per-user backup folder, NOT into
         # <steam>/config/. install_lua_to_steam then copies it into
         # <steam>/config/stplug-in/. Writing to <steam>/config/ directly
@@ -559,7 +575,7 @@ def _bridge_run_windows_fastest(bridge, app_id, source='', request_update=False,
         return False
 
 
-def _bridge_run_linux_fastest(bridge, app_id):
+def _bridge_run_linux_fastest(bridge, app_id, source='', request_update=False, branch='', file_type=''):
     """Wraps process_from_store; distinguishes real, partial, and no-sls runs."""
     # Refuse to run when SLSSteam is not initialized; the old code returned
     # silently and the UI rendered 100% complete despite no work happening.
@@ -597,6 +613,9 @@ def _bridge_run_linux_fastest(bridge, app_id):
             manifest_override=manifest_override,
             use_hubcap=bool(bridge._api_key),
             lib_path=lib_override,
+            source=(source or None),
+            branch=branch or None,
+            file_type=file_type or None,
         )
 
         # process_from_store on Linux + sls_man writes ACF and the library

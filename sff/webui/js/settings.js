@@ -323,6 +323,10 @@ window.Settings = (function() {
                     } else if (cfg.useRyuuConnect) {
                         Bridge.call('save_ryuu_key', val);
                         setTimeout(function() { Bridge.call('test_ryuu_key'); }, 500);
+                    } else if (btnId === 'setting-ryuu-api-save') {
+                        Bridge.call('save_ryuu_api_key', val);
+                    } else if (btnId === 'setting-hubcap-save') {
+                        Bridge.call('save_hubcap_key', val);
                     } else {
                         Bridge.call('set_setting', cfg.key, val);
                     }
@@ -475,7 +479,7 @@ window.Settings = (function() {
                         rbtn.textContent = rbtn.dataset.originalText || 'Test Ryuu Key';
                     }
                     if (data.ok) {
-                        Components.showToast('success', 'Ryuu key works (200 OK)');
+                        Components.showToast('success', 'Ryuu key works — ' + (data.message || '200 OK'));
                     } else if (data.reason === 'no_api_key') {
                         Components.showToast('warning', 'No Ryuu API key configured');
                     } else if (data.reason === 'appid not in db') {
@@ -497,7 +501,7 @@ window.Settings = (function() {
                         rbtn2.textContent = rbtn2.dataset.originalText || 'Test Premium Key';
                     }
                     if (data.ok) {
-                        Components.showToast('success', 'Ryuu premium key works (200 OK)');
+                        Components.showToast('success', 'Ryuu premium key works — ' + (data.message || '200 OK'));
                     } else if (data.reason === 'no_api_key') {
                         Components.showToast('warning', 'No Ryuu premium API key configured');
                     } else if (data.error) {

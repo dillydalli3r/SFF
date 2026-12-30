@@ -1951,3 +1951,98 @@ body.platform-win32 .platform-linux { display: none; }
     .lua-item-side { align-items: flex-start; }
     .lua-item-badges { justify-content: flex-start; }
 }
+
+/* ── API Keys page ─────────────────────────────────────────────── */
+.apikey-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; max-width: 1180px; }
+.apikey-grid-single { grid-template-columns: 1fr; }
+@media (max-width: 900px) { .apikey-grid { grid-template-columns: 1fr; } }
+.apikey-card {
+    background: var(--surface2, rgba(255,255,255,0.04));
+    border: 1px solid var(--border, rgba(255,255,255,0.1));
+    border-radius: 10px;
+    padding: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+.apikey-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.apikey-head .section-title { margin: 0 0 4px 0; }
+.apikey-sub { margin: 0; font-size: 12px; opacity: 0.68; line-height: 1.45; }
+.apikey-state {
+    font-size: 11px; font-weight: 600; padding: 4px 9px; border-radius: 999px;
+    border: 1px solid rgba(255,255,255,0.16); background: rgba(255,255,255,0.05);
+    white-space: nowrap; opacity: 0.85;
+}
+.apikey-state-ok { color: #86efac; border-color: rgba(134,239,172,0.4); background: rgba(134,239,172,0.08); }
+.apikey-state-warn { color: #fde68a; border-color: rgba(253,230,138,0.4); background: rgba(253,230,138,0.08); }
+.apikey-state-err { color: #fca5a5; border-color: rgba(252,165,165,0.45); background: rgba(252,165,165,0.1); }
+.apikey-field { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.apikey-field input { flex: 1; min-width: 180px; }
+.apikey-quota { display: flex; flex-direction: column; gap: 6px; }
+.apikey-quota-row { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; font-size: 13px; font-weight: 600; }
+.apikey-quota-meta { font-size: 11px; font-weight: 400; opacity: 0.6; }
+.apikey-quota-track { height: 7px; border-radius: 999px; background: rgba(255,255,255,0.08); overflow: hidden; }
+.apikey-quota-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg,#3b82f6,#60a5fa); transition: width .25s ease; }
+.apikey-fill-ok { background: linear-gradient(90deg,#22c55e,#86efac); }
+.apikey-fill-warn { background: linear-gradient(90deg,#d97706,#fbbf24); }
+.apikey-fill-err { background: linear-gradient(90deg,#b91c1c,#ef4444); }
+.apikey-fill-neutral { background: rgba(255,255,255,0.18); }
+.apikey-detail { font-size: 11px; opacity: 0.65; line-height: 1.45; min-height: 16px; overflow-wrap: anywhere; }
+.apikey-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: auto; padding-top: 6px; border-top: 1px solid rgba(255,255,255,0.07); font-size: 11px; }
+.apikey-link { color: var(--accent, #66c0f4); text-decoration: none; font-weight: 600; }
+.apikey-link:hover { text-decoration: underline; }
+.apikey-note { opacity: 0.55; }
+
+/* ── Lua Manager: provider search + DLC details ───────────────── */
+.lua-provider-search-card { margin-bottom: 14px; }
+.lua-provider-search-bar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 10px; }
+.lua-provider-search-bar .lua-search-input { flex: 1 1 260px; min-width: 220px; }
+.lua-provider-source {
+    flex: 0 1 240px;
+    width: auto !important;
+    background: var(--surface2, rgba(255,255,255,0.06));
+    color: var(--fg, #e6eef5);
+    border: 1px solid var(--border, rgba(255,255,255,0.14));
+    border-radius: 6px;
+    padding: 7px 9px;
+    font-size: 12px;
+}
+.lua-provider-search-status { font-size: 12px; opacity: 0.7; margin-top: 8px; min-height: 16px; }
+.lua-provider-results { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; max-height: 360px; overflow-y: auto; }
+.lua-provider-result {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 9px 11px; border: 1px solid var(--border, rgba(255,255,255,0.1));
+    border-radius: 8px; background: rgba(255,255,255,0.025);
+}
+.lua-provider-result-name { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.lua-provider-result-id { font-size: 11px; opacity: 0.55; margin-left: 5px; font-weight: 400; }
+.lua-provider-result-side { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.lua-provider-badge {
+    font-size: 10px; padding: 3px 6px; border-radius: 999px;
+    border: 1px solid rgba(255,255,255,0.16); background: rgba(255,255,255,0.04);
+}
+.lua-provider-badge-hubcap { color: #fcd34d; border-color: rgba(252,211,77,0.35); }
+.lua-provider-badge-ryuu { color: #c4b5fd; border-color: rgba(196,181,253,0.4); }
+.lua-provider-badge-local { color: #9ca3af; }
+.lua-kind-badge {
+    font-size: 10px; line-height: 1; padding: 4px 7px; border-radius: 999px;
+    border: 1px solid rgba(255,255,255,0.18); background: rgba(255,255,255,0.05);
+    display: inline-block; margin-bottom: 5px;
+}
+.lua-kind-imported { color: #86efac; border-color: rgba(134,239,172,0.45); background: rgba(134,239,172,0.08); }
+.lua-kind-dlc_added { color: #93c5fd; border-color: rgba(147,197,253,0.45); background: rgba(147,197,253,0.08); }
+.lua-kind-managed_lua { color: #c4b5fd; border-color: rgba(196,181,253,0.45); background: rgba(196,181,253,0.08); }
+.lua-kind-steam_library { color: #cbd5e1; border-color: rgba(203,213,225,0.25); }
+.lua-kind-dlc { color: #fcd34d; border-color: rgba(252,211,77,0.4); background: rgba(252,211,77,0.08); }
+.lua-kind-stale_sls { color: #fca5a5; border-color: rgba(252,165,165,0.4); }
+.lua-dlc-list {
+    margin-top: 8px; padding: 8px 10px; border-radius: 7px;
+    border: 1px dashed rgba(255,255,255,0.14); background: rgba(255,255,255,0.02);
+}
+.lua-dlc-title { font-size: 11px; font-weight: 600; opacity: 0.75; margin-bottom: 5px; }
+.lua-dlc-row { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; font-size: 11px; padding: 3px 0; }
+.lua-dlc-name { font-weight: 600; }
+.lua-dlc-id { opacity: 0.55; }
+.lua-dlc-lua { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 10px; color: #93c5fd; }
+.lua-dlc-lua-missing { color: #fca5a5; }
+.lua-item-meta, .lua-item-path { overflow-wrap: anywhere; }
