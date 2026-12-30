@@ -336,6 +336,11 @@ def get_oureverday(dest, app_id):
         print(Fore.GREEN + f"[OK] Built custom Lua for {app_id} (Resolved {found} keys natively, +{appended_dlcs} DLC appid(s))" + Style.RESET_ALL)
     else:
         print(Fore.GREEN + f"[OK] Built custom Lua for {app_id} (Resolved {found} keys natively)" + Style.RESET_ALL)
+    try:
+        from sff.lua.provider_quota import invalidate_cache
+        invalidate_cache()
+    except Exception:
+        pass
     return lua_path
 
 
@@ -530,6 +535,11 @@ def get_hubcap(dest, app_id, depotcache = None, hubcap_key = None, allow_prompt 
                     )
             except Exception as e:
                 logger.debug("hubcap: dlc enricher raised for %s: %s", app_id, e)
+            try:
+                from sff.lua.provider_quota import invalidate_cache
+                invalidate_cache()
+            except Exception:
+                pass
             return lua_path
         return None
 
@@ -734,6 +744,11 @@ def _ryuu_save_lua(lua_bytes, dest, app_id):
         append_store_dlcs(lua_path, app_id)
     except Exception:
         pass
+    try:
+        from sff.lua.provider_quota import invalidate_cache
+        invalidate_cache()
+    except Exception:
+        pass
     print(Fore.GREEN + f"[OK] Ryuu: Downloaded Lua for {app_id}" + Style.RESET_ALL)
     return lua_path
 
@@ -808,6 +823,11 @@ def get_depotbox(dest, app_id, depotbox_key=None):
         try:
             from sff.lua.dlc_appid_enricher import append_store_dlcs
             append_store_dlcs(lua_path, app_id)
+        except Exception:
+            pass
+        try:
+            from sff.lua.provider_quota import invalidate_cache
+            invalidate_cache()
         except Exception:
             pass
         print(Fore.GREEN + f"[OK] DepotBox: Downloaded Lua for {app_id}" + Style.RESET_ALL)

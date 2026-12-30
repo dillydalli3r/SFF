@@ -988,6 +988,14 @@ def reapply_managed_lua(steam_path, app_id: str) -> dict:
             break
     if not lua_path:
         return {"ok": False, "error": f"No Lua file found for App {app_id}"}
+    try:
+        from sff.lua.manager import strip_manifest_pins_from_lua
+        strip_manifest_pins_from_lua(lua_path)
+        for _aid, _path, _src in _iter_lua_files(steam):
+            if str(_aid) == app_id:
+                strip_manifest_pins_from_lua(_path)
+    except Exception:
+        pass
 
     text = _read_text(lua_path)
     parsed = _safe_parse_lua(text, lua_path, app_id_hint=app_id)

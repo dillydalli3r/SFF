@@ -49,7 +49,7 @@ from sff.store_plugin.library_state import check_library_state
 logger = logging.getLogger(__name__)
 
 _ALLOWED_SOURCES = {"auto", "hubcap", "ryuu", "oureveryday"}
-_PROVIDER_PERIODIC_REFRESH = 120.0
+_PROVIDER_PERIODIC_REFRESH = 30.0
 _LIBRARY_CACHE_TTL = 3.0
 _DLC_CACHE_TTL = 120.0
 
@@ -171,15 +171,18 @@ class StorePluginService(QObject):
     def _provider_loop(self) -> None:
         last_fp: str | None = None
         last_refresh = 0.0
+        last_rev = -1
         while not self._stop_evt.is_set():
             try:
                 keys = _current_keys()
                 fp = _keys_fingerprint(keys)
+                rev = provider_quota.get_revision()
                 now = time.time()
                 due = (
                     self._refresh_force
                     or not self._providers_loaded
                     or fp != last_fp
+                    or rev != last_rev
                     or (now - last_refresh) >= _PROVIDER_PERIODIC_REFRESH
                 )
                 if due and not self._stop_evt.is_set():
@@ -212,10 +215,11 @@ class StorePluginService(QObject):
                             self._providers_refreshing = False
                         self._refresh_force = False
                         last_fp = fp
+                        last_rev = provider_quota.get_revision()
                         last_refresh = time.time()
             except Exception as exc:
                 logger.debug("Provider worker error: %s", exc)
-            self._refresh_evt.wait(4.0)
+            self._refresh_evt.wait(2.0)
             self._refresh_evt.clear()
 
     # ── RPC from injected store page ─────────────────────────────────
@@ -693,6 +697,16 @@ class StorePluginService(QObject):
             return
         success = bool(data.get("success"))
         message = str(data.get("message") or "").strip()
+        if success and task in (
+            "download_fastest",
+            "download_ddmod",
+            "download_version",
+            "download_dlc",
+            "download_dlc_batch",
+            "download_older_auto",
+            "import_local_lua",
+        ):
+            self.refresh_quota()
 
         if task == "download_dlc":
             dlc_id = str(data.get("dlc_app_id") or app_id).strip()

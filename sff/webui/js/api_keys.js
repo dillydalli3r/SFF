@@ -280,6 +280,15 @@ window.ApiKeys = (function () {
             });
         });
 
+        setInterval(function () {
+            var page = document.getElementById('page-apikeys');
+            if (page && page.classList.contains('active') &&
+                document.visibilityState !== 'hidden' &&
+                window.Bridge && Bridge.isReady()) {
+                _refresh(true);
+            }
+        }, 20000);
+
         if (window.Bridge && Bridge.on) {
             Bridge.on('task_finished', function (json) {
                 var data;
@@ -331,6 +340,18 @@ window.ApiKeys = (function () {
                     } else {
                         _toast('error', 'Ryuu test failed: ' + (data.message || data.error || data.reason || 'unknown error'));
                     }
+                } else if (
+                    data.success === true && (
+                        data.task === 'download_fastest' ||
+                        data.task === 'download_ddmod' ||
+                        data.task === 'download_dlc' ||
+                        data.task === 'download_dlc_batch' ||
+                        data.task === 'import_local_lua' ||
+                        data.task === 'download_version'
+                    )
+                ) {
+                    // Import consumed provider quota — refresh the cards.
+                    _refresh(false);
                 }
             });
         }

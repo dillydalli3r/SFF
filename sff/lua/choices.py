@@ -425,8 +425,15 @@ def download_lua_direct(
         if lua_path is not None:
             try:
                 from sff.lua.dlc_appid_enricher import append_store_dlcs
+                from sff.lua.manager import strip_manifest_pins_from_lua
 
                 append_store_dlcs(lua_path, app_id)
+                strip_manifest_pins_from_lua(lua_path)
+            except Exception:
+                pass
+            try:
+                from sff.lua.provider_quota import invalidate_cache
+                invalidate_cache()
             except Exception:
                 pass
             if ep != chain[0]:

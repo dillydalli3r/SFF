@@ -292,7 +292,9 @@ class ManifestDownloader:
             strats.append(LocalManifestStrategy(self))
         strats.append(ManualManifestStrategy())
         resolver = ManifestIDResolver(strats)
-        use_pins = get_setting(Settings.USE_MANIFEST_PINS)
+        # SteaMidra never uses/pins manifest versions from Lua; always resolve
+        # the current public manifests.
+        use_pins = False
         pin_map = getattr(lua, "manifest_overrides", {}) or {}
         for pair in lua.depots:
             depot_id = str(pair.depot_id)

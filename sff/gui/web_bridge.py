@@ -951,6 +951,11 @@ class WebBridge(QObject):
                 saved_dir.mkdir(parents=True, exist_ok=True)
                 lua_install_file = saved_dir / f"{actual_app_id}.lua"
                 lua_install_file.write_text(lua_text, encoding="utf-8")
+                try:
+                    from sff.lua.manager import strip_manifest_pins_from_lua
+                    strip_manifest_pins_from_lua(lua_install_file)
+                except Exception:
+                    pass
                 if str(app_id) != actual_app_id:
                     try:
                         (saved_dir / f"{app_id}.lua").unlink(missing_ok=True)

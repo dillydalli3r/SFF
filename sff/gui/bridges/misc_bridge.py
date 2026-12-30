@@ -466,7 +466,7 @@ def _bridge_check_game_update(bridge, app_id):
             from sff.core.storage.vdf import get_steam_libs, vdf_load
             from sff.lua.writer import ACFWriter
             from sff.manifest.downloader import ManifestDownloader
-            from sff.lua.manager import LuaManager, LuaChoice, write_manifest_pins_to_lua
+            from sff.lua.manager import LuaManager, LuaChoice
             from sff.network.steam_client import create_provider_for_current_thread
             from sff.core.storage.settings import get_setting
             from sff.core.structs import OSType, Settings
@@ -605,9 +605,12 @@ def _bridge_check_game_update(bridge, app_id):
                 acf_writer = ACFWriter(lib_path)
                 acf_writer.patch_acf_depot_manifests(acf_path, new_manifest_map)
                 acf_writer._patch_acf_error_state(acf_path)
-                pinned_count = write_manifest_pins_to_lua(saved_lua_path, new_manifest_map)
-                if pinned_count:
+                try:
+                    from sff.lua.manager import strip_manifest_pins_from_lua
+                    strip_manifest_pins_from_lua(saved_lua_path)
                     install_lua_to_steam(bridge._steam_path, str(parsed_lua.app_id), saved_lua_path)
+                except Exception:
+                    pass
 
             return _with_crack({
                 "found": True,
@@ -616,7 +619,7 @@ def _bridge_check_game_update(bridge, app_id):
                 "installed_buildid": installed_buildid,
                 "cm_buildid": cm_buildid,
                 "manifests_updated": len(new_manifest_map),
-                "lua_pins_written": pinned_count if new_manifest_map else 0,
+                "lua_pins_written": 0,
             })
 
         except Exception as e:

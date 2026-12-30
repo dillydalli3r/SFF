@@ -41,7 +41,7 @@ from sff.downloads.download_manager import DownloadManager
 from sff.game.game_specific import ACFInfo, GameHandler
 from sff.network.http_utils import download_to_path, get_game_name
 from sff.library_scanner import LibraryScanner
-from sff.lua.manager import LuaManager, write_manifest_pins_to_lua
+from sff.lua.manager import LuaManager
 from sff.lua.writer import ACFWriter, ConfigVDFWriter
 from sff.manifest.downloader import ManifestDownloader
 from sff.ui.midi import MidiPlayer, _find_c_files
@@ -151,36 +151,17 @@ def _cleanup_stale_manifests(steam_path, manifest_override: dict) -> None:
 
 
 def _maybe_prompt_manifest_pins(parsed_lua):
-    """One-time prompt for setManifestid pins found in a Hubcap/Ryuu Lua file.
+    """Pinned manifest versions are never prompted for or applied.
 
-    Saves the answer to settings so the user is never asked again.
-    If the user already answered, just prints a reminder when pins are active.
+    Kept as a no-op for older call sites; if the legacy setting is still on,
+    turn it off so manifest resolution always uses current Steam manifests.
     """
-    pin_map = getattr(parsed_lua, "manifest_overrides", {}) or {}
-    if not pin_map:
-        return
-    if get_setting(Settings.MANIFEST_PINS_ASKED):
+    try:
         if get_setting(Settings.USE_MANIFEST_PINS):
-            print(
-                Fore.CYAN
-                + f"[OK] Using {len(pin_map)} pinned manifest version(s) from Lua."
-                + Style.RESET_ALL
-            )
-        return
-    print(
-        Fore.YELLOW
-        + f"\nThis Lua file has {len(pin_map)} pinned manifest version(s).\n"
-        "Pinned versions lock the game to the exact version the Lua was built for.\n"
-        "Useful for specific crack versions; skip to fetch the latest Steam manifests."
-        + Style.RESET_ALL
-    )
-    choice = prompt_confirm("Use pinned manifest versions?")
-    set_setting(Settings.MANIFEST_PINS_ASKED, True)
-    set_setting(Settings.USE_MANIFEST_PINS, choice)
-    if choice:
-        print(Fore.GREEN + "[OK] Pinned manifest versions enabled and saved to Settings." + Style.RESET_ALL)
-    else:
-        print(Fore.YELLOW + "Skipped. Using latest Steam manifests. Change this any time in Settings." + Style.RESET_ALL)
+            set_setting(Settings.USE_MANIFEST_PINS, False)
+    except Exception:
+        pass
+    return None
 
 
 class UI:
@@ -955,7 +936,7 @@ class UI:
             )
         return MainReturnCode.LOOP
 
-    def process_from_store(self, app_id: str, manifest_override: dict, use_hubcap: bool, lib_path=None, source=None, branch=None, file_type=None):
+    def process_from_store(self, app_id: str, manifest_override: dict, use_hubcap: bool, lib_path=None, source=None, branch=None, file_type=None, prune_unselected_depots=False):
         """Full download pipeline triggered from the Store tab version picker.
         Downloads game files via DepotDownloaderMod, then writes ACF so
         Steam shows a Play button instead of Update/Install.
@@ -1002,6 +983,12 @@ class UI:
         if lua_path is None:
             print(Fore.RED + "Failed to download Lua file. Aborting." + Style.RESET_ALL)
             return MainReturnCode.LOOP_NO_PROMPT
+        # Never keep setManifestid pins from provider Lua files.
+        try:
+            from sff.lua.manager import strip_manifest_pins_from_lua
+            strip_manifest_pins_from_lua(lua_path)
+        except Exception:
+            pass
         try:
             lua_contents = lua_path.read_text(encoding="utf-8")
         except Exception as exc:
@@ -1011,13 +998,21 @@ class UI:
         if parsed_lua is None:
             print(Fore.RED + "Failed to parse Lua file (no app ID or decryption keys)." + Style.RESET_ALL)
             return MainReturnCode.LOOP_NO_PROMPT
-        # Remove depots the user excluded from manifest_override selection
-        if manifest_override:
+        # Only explicit version picker selections prune unselected depots.
+        # Automatic store/in-app adds must keep all DLC app ids and keys from
+        # the provider Lua (previously this stripped DLC lines, so DLC only
+        # appeared on a second import).
+        if manifest_override and prune_unselected_depots:
             try:
                 from sff.lua.manager import remove_depots_from_lua
                 all_depot_ids = {str(d.depot_id) for d in (parsed_lua.depots or [])}
                 selected = set(manifest_override.keys())
                 excluded = all_depot_ids - selected
+                try:
+                    from sff.store_plugin.dlc_state import get_store_dlc_ids
+                    excluded -= {str(x) for x in get_store_dlc_ids(app_id)}
+                except Exception:
+                    pass
                 if excluded:
                     removed = remove_depots_from_lua(lua_path, excluded)
                     if removed:
@@ -1029,8 +1024,12 @@ class UI:
         provider = self._steam_provider()
         downloader = ManifestDownloader(provider, self.steam_path)
         downloader.use_hubcap = False
-        if use_hubcap:
-            _maybe_prompt_manifest_pins(parsed_lua)
+        # Never prompt for or apply manifest pins.
+        try:
+            from sff.lua.manager import strip_manifest_pins_from_lua
+            strip_manifest_pins_from_lua(lua_path)
+        except Exception:
+            pass
         try:
             from sff.core.storage.vdf import pick_steam_library as _pick_lib
             _gn = str(get_game_name(parsed_lua.app_id) or "")
@@ -1054,8 +1053,11 @@ class UI:
         sls_man = self.ensure_sls_man()
         if sls_man:
             print(Fore.YELLOW + "\nAdding to SLSSteam config:" + Style.RESET_ALL)
+            # add_ids registers both the base app and every keyless DLC/OST
+            # app id already merged into the Lua by the store DLC enricher.
+            # Skip dlc_check here: it can block on a 35s Steam CM lookup and
+            # would delay an otherwise complete import.
             sls_man.add_ids(parsed_lua)
-            sls_man.dlc_check(self.provider, int(parsed_lua.app_id), auto_add_depot_dlcs=True)
             try:
                 from sff.linux.slssteam import detect_steam_type, patch_slssteam_config
                 patch_slssteam_config(detect_steam_type(), print)
@@ -1069,16 +1071,13 @@ class UI:
                 shutil.copyfile(lua_path, backup_target)
         except Exception:
             pass
-        # Pin the user's chosen manifest IDs into the lua before installing
-        # so Steam downloads the correct older version, not the latest.
-        if manifest_override:
-            try:
-                from sff.lua.manager import write_manifest_pins_to_lua
-                pinned = write_manifest_pins_to_lua(backup_target, manifest_override)
-                if pinned:
-                    print(Fore.GREEN + f"Pinned {len(manifest_override)} older manifest(s) into lua" + Style.RESET_ALL)
-            except Exception as _pe:
-                print(Fore.YELLOW + f"Could not pin manifest IDs into lua: {_pe}" + Style.RESET_ALL)
+        # Never write manifest pins into the Lua; Steam/SLSsteam/LumaCore
+        # resolve manifests normally.
+        try:
+            from sff.lua.manager import strip_manifest_pins_from_lua
+            strip_manifest_pins_from_lua(backup_target)
+        except Exception:
+            pass
         from sff.game.auto_update_defaults import steam_game_has_pins, apply_new_game_update_default
         _auto_update_was_registered = steam_game_has_pins(self.steam_path, parsed_lua.app_id)
         install_lua_to_steam(
@@ -1607,13 +1606,15 @@ class UI:
                     acf_writer.patch_acf_depot_manifests(acf_file, new_manifest_map)
                     acf_writer._patch_acf_error_state(acf_file)
                     saved_lua_file = lua_manager.saved_lua / f"{parsed_lua.app_id}.lua"
-                    pinned_count = write_manifest_pins_to_lua(saved_lua_file, new_manifest_map)
-                    if pinned_count:
-                        install_lua_to_steam(self.steam_path, str(parsed_lua.app_id), saved_lua_file)
+                    try:
+                        from sff.lua.manager import strip_manifest_pins_from_lua
+                        if saved_lua_file.exists():
+                            strip_manifest_pins_from_lua(saved_lua_file)
+                    except Exception:
+                        pass
                     print(
                         Fore.GREEN
                         + f"  Patched ACF with {len(new_manifest_map)} depot(s)"
-                        + (f" and wrote {pinned_count} Lua pin(s)" if pinned_count else "")
                         + Style.RESET_ALL
                     )
 
@@ -1659,7 +1660,7 @@ class UI:
                 # Quick prefilter: if every depot in the lua already has a
                 # manifest in depotcache, don't waste a Steam fetch.
                 pin_map = getattr(parsed, "manifest_overrides", {}) or {}
-                use_pins = get_setting(Settings.USE_MANIFEST_PINS)
+                use_pins = False  # manifest pins are never used
                 missing_depots = []
                 for pair in parsed.depots:
                     if not pair.decryption_key:
@@ -1694,15 +1695,14 @@ class UI:
                         if len(parts) == 2 and all(p.isdigit() for p in parts):
                             new_manifest_map[parts[0]] = parts[1]
                     if new_manifest_map:
-                        pinned_count = write_manifest_pins_to_lua(lua_file, new_manifest_map)
-                        saved_lua_file = lua_manager.saved_lua / f"{parsed.app_id}.lua"
-                        if saved_lua_file.exists():
-                            write_manifest_pins_to_lua(saved_lua_file, new_manifest_map)
-                        print(
-                            Fore.GREEN
-                            + f"  Wrote {pinned_count} Lua manifest pin(s)"
-                            + Style.RESET_ALL
-                        )
+                        try:
+                            from sff.lua.manager import strip_manifest_pins_from_lua
+                            strip_manifest_pins_from_lua(lua_file)
+                            saved_lua_file = lua_manager.saved_lua / f"{parsed.app_id}.lua"
+                            if saved_lua_file.exists():
+                                strip_manifest_pins_from_lua(saved_lua_file)
+                        except Exception:
+                            pass
                 except Exception as e:
                     logger.warning("Pass 2: download failed for %s: %s", lua_file.name, e)
                     print(

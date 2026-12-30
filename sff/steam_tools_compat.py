@@ -43,6 +43,12 @@ def install_lua_to_steam(steam_path, app_id, lua_source_path):
         dest_dir.mkdir(parents=True, exist_ok=True)
         dest_file = dest_dir / f"{app_id}.lua"
         shutil.copy2(lua_source_path, dest_file)
+        # Never pin manifest versions in installed Lua files.
+        try:
+            from sff.lua.manager import strip_manifest_pins_from_lua
+            strip_manifest_pins_from_lua(dest_file)
+        except Exception:
+            pass
         logger.info("Installed LUA to Steam config: %s", dest_file)
         return True
     except OSError as e:

@@ -279,6 +279,11 @@ def _bridge_run_local_import(bridge, app_id, lua_path, manifest_folder=''):
             saved_dir.mkdir(parents=True, exist_ok=True)
             lua_install_file = saved_dir / f"{actual_app_id}.lua"
             lua_install_file.write_text(lua_text, encoding="utf-8")
+            try:
+                from sff.lua.manager import strip_manifest_pins_from_lua
+                strip_manifest_pins_from_lua(lua_install_file)
+            except Exception:
+                pass
             if str(app_id) != actual_app_id:
                 try:
                     (saved_dir / f"{app_id}.lua").unlink(missing_ok=True)
@@ -1107,7 +1112,7 @@ def _bridge_download_missing_dlc(bridge, parent_appid, source="auto"):
             lines = [f"addappid({parent_appid})"]
         existing_norm = {ln.strip() for ln in lines if ln.strip()}
         appended = 0
-        line_re = _re.compile(r"^(addappid|setManifestid|addtoken|adddepot)\s*\(", _re.I)
+        line_re = _re.compile(r"^(addappid|addtoken|adddepot)\s*\(", _re.I)
         if provider_text:
             for raw in provider_text.splitlines():
                 line = raw.strip()
@@ -1130,6 +1135,11 @@ def _bridge_download_missing_dlc(bridge, parent_appid, source="auto"):
             lua_path.write_text(merged_text, encoding="utf-8")
         except Exception as exc:
             return (False, f"Failed to write parent Lua: {exc}", 0)
+        try:
+            from sff.lua.manager import strip_manifest_pins_from_lua as _strip_pins
+            _strip_pins(lua_path)
+        except Exception:
+            pass
 
         # Write any depot decryption keys carried by the provider Lua.
         try:
@@ -1231,6 +1241,7 @@ def _bridge_download_game_version(bridge, app_id, manifest_override_json, source
                 manifest_override=manifest_override,
                 use_hubcap=(selected == LuaEndpoint.HUBCAP),
                 lib_path=lib_override,
+                prune_unselected_depots=True,
             )
         except Exception:
             logger.exception("download_game_version: process_from_store failed for %s", app_id)
@@ -1369,7 +1380,7 @@ def _start_steam_again(steam_path):
 
 
 def _native_install_pinned(bridge, app_id, lua_path, manifest_override, skip_auto_update=False, buildid_override=None):
-    from sff.lua.manager import parse_lua_contents, write_manifest_pins_to_lua
+    from sff.lua.manager import parse_lua_contents, strip_manifest_pins_from_lua
     from sff.steam_tools_compat import install_lua_to_steam
     from sff.lua.writer import ACFWriter, ConfigVDFWriter
 
@@ -1388,17 +1399,12 @@ def _native_install_pinned(bridge, app_id, lua_path, manifest_override, skip_aut
     )
 
     bridge.download_progress.emit(json.dumps({
-        "app_id": app_id, "status": "Pinning manifests in Lua", "progress": 30
+        "app_id": app_id, "status": "Preparing Lua (no manifest pins)", "progress": 30
     }))
-    pinned = write_manifest_pins_to_lua(lua_path, manifest_override)
-    if not pinned:
-        bridge.download_progress.emit(json.dumps({
-            "app_id": app_id,
-            "status": "No manifest pins were written. ACF was not created.",
-            "progress": 0,
-            "error": True,
-        }))
-        return False
+    try:
+        strip_manifest_pins_from_lua(lua_path)
+    except Exception:
+        pass
 
     bridge.download_progress.emit(json.dumps({
         "app_id": app_id, "status": "Installing Lua to Steam", "progress": 50
@@ -1535,7 +1541,7 @@ def _bridge_download_older_version_auto(bridge, app_id, build_id):
     def _do():
         import os
         from sff.lua.endpoints import fetch_build_details
-        from sff.lua.manager import parse_lua_contents, write_manifest_pins_to_lua
+        from sff.lua.manager import parse_lua_contents, strip_manifest_pins_from_lua
         from sff.manifest.downloader import ManifestDownloader
         from sff.lua.writer import ACFWriter, ConfigVDFWriter
 
@@ -1629,9 +1635,12 @@ def _bridge_download_older_version_auto(bridge, app_id, build_id):
             return False
 
         bridge.download_progress.emit(json.dumps({
-            "app_id": app_id, "status": "Pinning manifests in Lua", "progress": 75
+            "app_id": app_id, "status": "Removing manifest pins", "progress": 75
         }))
-        write_manifest_pins_to_lua(lua_path, override)
+        try:
+            strip_manifest_pins_from_lua(lua_path)
+        except Exception:
+            pass
 
         try:
             config_writer = ConfigVDFWriter(steam_path)
@@ -2037,18 +2046,6 @@ def _bridge_download_game_ddmod(bridge, app_id, source, lua_path, manifest_folde
                 installdir = _resolve_installdir(dest, str(parsed.app_id or app_id), installdir or game_name)
             except Exception:
                 pass
-
-            # Pin info: tell the user if the Lua has setManifestid pins
-            if source in ("hubcap", "ryuu"):
-                _pin_map = getattr(parsed, "manifest_overrides", {}) or {}
-                if _pin_map:
-                    from sff.core.storage.settings import get_setting as _gs
-                    from sff.core.structs import Settings as _S
-                    if not _gs(_S.MANIFEST_PINS_ASKED):
-                        print(
-                            f"[!] {len(_pin_map)} pinned manifest version(s) found in this Lua."
-                            " To use them, enable 'Use Pinned Manifest Versions from Lua' in Settings."
-                        )
 
             # Step 4: gmrc -> ManifestHub -> GitHub for known manifest IDs
             if manifests_dict and steam_path:

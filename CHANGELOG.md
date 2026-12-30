@@ -1,3 +1,12 @@
+## 2.8.3
+
+### Fixed / Improved
+
+* **No manifest pin prompts and no automatic manifest pinning** — removed the "Use pinned manifest versions?" prompt; automatic imports, store adds, DLC adds, manifest refreshes and installs now strip/ignore `setManifestid` pins and always resolve current manifests.
+* **DLC now added on the first import** — automatic store/in-app imports no longer prune provider Lua lines for unselected manifest-override depots (which had been stripping DLC app ids/keys; a second import was previously needed to re-add DLC).
+* **Quota counters refresh promptly** — Hubcap/Ryuu quota caches invalidate on every successful provider download, the background worker notices immediately (2s tick), the periodic refresh is now 30s, and the API Keys page auto-refreshes every 20s and after import tasks.
+* **Lua Manager entries are compact and collapsible** — each added entry is a short row with a chevron button; click the arrow or title to expand full Lua path, source badges, metadata and DLC/soundtrack list.
+
 ## 2.8.2
 
 ### Fixed / Improved

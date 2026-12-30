@@ -59,10 +59,16 @@ _NETWORK_TIMEOUT = 12.0
 _cache_lock = threading.Lock()
 _cache: dict[str, Any] = {
     "fingerprint": None,
+    "revision": -1,
     "ts": 0.0,
     "hubcap": None,
     "ryuu": None,
 }
+_revision = 0
+
+
+def get_revision() -> int:
+    return _revision
 
 
 def _as_int(value: Any) -> int | None:
@@ -719,6 +725,7 @@ def get_provider_status(
         with _cache_lock:
             if (
                 _cache["fingerprint"] == fingerprint
+                and _cache["revision"] == _revision
                 and _cache["hubcap"] is not None
                 and _cache["ryuu"] is not None
                 and now - float(_cache["ts"]) < _STATUS_TTL
@@ -742,6 +749,7 @@ def get_provider_status(
         _cache.update(
             {
                 "fingerprint": fingerprint,
+                "revision": _revision,
                 "ts": check_ts,
                 "hubcap": dict(hubcap_status),
                 "ryuu": dict(ryuu_status),
@@ -757,8 +765,11 @@ def get_provider_status(
 
 
 def invalidate_cache() -> None:
+    global _revision
     with _cache_lock:
+        _revision += 1
         _cache["ts"] = 0.0
+        _cache["revision"] = -1
 
 
 def provider_available(status: dict[str, Any] | None) -> bool:

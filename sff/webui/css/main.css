@@ -2046,3 +2046,88 @@ body.platform-win32 .platform-linux { display: none; }
 .lua-dlc-lua { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 10px; color: #93c5fd; }
 .lua-dlc-lua-missing { color: #fca5a5; }
 .lua-item-meta, .lua-item-path { overflow-wrap: anywhere; }
+
+/* ── Lua Manager compact collapsible entries ───────────────────── */
+.lua-managed-item {
+    display: block;
+    padding: 8px 10px;
+    border-radius: 8px;
+}
+.lua-item-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+.lua-expand-btn {
+    flex: 0 0 auto;
+    width: 24px;
+    height: 24px;
+    line-height: 22px;
+    padding: 0;
+    border-radius: 5px;
+    border: 1px solid rgba(255,255,255,0.12);
+    background: rgba(255,255,255,0.08);
+    color: #cbd5e1;
+    font-size: 12px;
+    cursor: pointer;
+    text-align: center;
+}
+.lua-expand-btn:hover { background: rgba(255,255,255,0.12); }
+.lua-item-row .lua-item-main {
+    min-width: 0;
+    flex: 1;
+    cursor: pointer;
+}
+.lua-item-title {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px;
+    font-size: 12.5px;
+    line-height: 1.35;
+}
+.lua-item-title .lua-kind-badge {
+    margin-bottom: 0;
+    padding: 3px 6px;
+    font-size: 9px;
+}
+.lua-item-meta.compact {
+    margin-top: 2px;
+    font-size: 10.5px;
+    opacity: 0.66;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.lua-item-row .lua-item-actions {
+    flex: 0 0 auto;
+    display: flex;
+    gap: 5px;
+    align-items: center;
+}
+.lua-item-row .lua-item-actions .btn {
+    padding: 3px 7px;
+    font-size: 10.5px;
+}
+.lua-item-details {
+    margin-top: 7px;
+    margin-left: 32px;
+    padding-top: 7px;
+    border-top: 1px solid rgba(255,255,255,0.08);
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+.lua-item-details .lua-item-badges {
+    justify-content: flex-start;
+    flex-wrap: wrap;
+}
+.lua-item-details .lua-item-meta { margin-top: 0; }
+.lua-item-details .lua-item-path { margin-top: 0; }
+.lua-managed-item.expanded { border-color: rgba(147,197,253,0.32); }
+@media (max-width: 720px) {
+    .lua-item-row { flex-wrap: wrap; }
+    .lua-item-row .lua-item-actions { width: 100%; padding-left: 32px; }
+    .lua-item-details { margin-left: 0; }
+}

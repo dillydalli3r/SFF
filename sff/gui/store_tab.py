@@ -394,7 +394,7 @@ class VersionPickerDialog(QDialog):
             from sff.core.storage.vdf import get_steam_libs
             steam_libs = get_steam_libs(self.steam_path)
             lib_path = steam_libs[0] if steam_libs else self.steam_path
-            run_tool_fn(lambda: ui.process_from_store(app_id, manifest_override, use_hubcap, lib_path=lib_path))
+            run_tool_fn(lambda: ui.process_from_store(app_id, manifest_override, use_hubcap, lib_path=lib_path, prune_unselected_depots=True))
             return
         # Fallback: manifest-only download (no Lua, no ACF) when UI not available
         self._dl_btn.setEnabled(False)

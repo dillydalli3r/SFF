@@ -17,6 +17,7 @@ window.LuaManager = (function () {
     var _searchSource = 'auto';
     var _searchBusy = false;
     var _importing = {};
+    var _expanded = {};
 
     function _$(id) { return document.getElementById(id); }
 
@@ -118,7 +119,7 @@ window.LuaManager = (function () {
             }, 0);
             countEl.textContent = total + ' added Lua entr' + (total === 1 ? 'y' : 'ies')
                 + ' · ' + imported + ' imported via SteaMidra'
-                + ' · ' + dlcItems + ' DLC entr' + (dlcItems === 1 ? 'y' : 'ies')
+                + ' · ' + dlcItems + ' content entr' + (dlcItems === 1 ? 'y' : 'ies')
                 + (filter ? ' (' + items.length + ' shown)' : '');
         }
         if (!items.length) {
@@ -162,6 +163,23 @@ window.LuaManager = (function () {
                 ? '<div class="lua-item-path" title="' + _escape(it.lua_path) + '">' + _escape(it.lua_path) + '</div>'
                 : '';
             var dlcHtml = _renderDlcEntries(it);
+            var entries = it.dlc_entries || [];
+            var dCount = 0, mCount = 0;
+            entries.forEach(function (e) {
+                if (e.is_music || e.type === 'music' || /soundtrack/i.test(e.name || '')) mCount++; else dCount++;
+            });
+            var shortMeta = [];
+            if (entries.length) {
+                var bits = [];
+                if (dCount) bits.push(dCount + ' DLC');
+                if (mCount) bits.push(mCount + ' soundtrack' + (mCount === 1 ? '' : 's'));
+                shortMeta.push(entries.length + ' content' + (bits.length ? ' (' + bits.join(' · ') + ')' : ''));
+            }
+            if (it.depot_count) shortMeta.push(it.depot_count + ' depot' + (it.depot_count === 1 ? '' : 's'));
+            if (it.manifest_count) shortMeta.push(it.manifests_ready + '/' + it.manifest_count + ' manifests');
+            if (!shortMeta.length) {
+                shortMeta.push(meta[0] || 'Registered entry');
+            }
             var actions = '';
             if (it.lua_path) {
                 actions += '<button class="btn btn-sm" data-lua-action="reapply" data-appid="' + appId + '" data-tooltip="Re-install this Lua into Steam and re-register its keys">Re-apply</button>';
@@ -171,19 +189,26 @@ window.LuaManager = (function () {
             } else {
                 actions += '<button class="btn btn-sm btn-danger" data-lua-action="remove" data-appid="' + appId + '" data-tooltip="Remove this Lua cleanly from Steam">Remove</button>';
             }
-
-            html += '<div class="lua-managed-item" data-appid="' + appId + '">'
-                + '<div class="lua-item-main">'
-                + '<div>' + _kindBadge(it) + '</div>'
-                + '<div class="lua-item-title">' + name + ' <span class="lua-item-id">App ' + appId + '</span></div>'
+            var isExpanded = !!_expanded[String(it.app_id)];
+            var arrow = isExpanded ? '▾' : '▸';
+            var detailsStyle = isExpanded ? '' : ' style="display:none"';
+            var details = '<div class="lua-item-details"' + detailsStyle + '>'
+                + '<div class="lua-item-badges">' + badges + '</div>'
                 + '<div class="lua-item-meta">' + _escape(meta.join(' · ')) + '</div>'
                 + pathLine
                 + dlcHtml
+                + '</div>';
+
+            html += '<div class="lua-managed-item' + (isExpanded ? ' expanded' : '') + '" data-appid="' + appId + '">'
+                + '<div class="lua-item-row">'
+                + '<button type="button" class="lua-expand-btn" data-lua-toggle="' + appId + '" aria-expanded="' + (isExpanded ? 'true' : 'false') + '" title="Show details">' + arrow + '</button>'
+                + '<div class="lua-item-main" data-lua-toggle="' + appId + '" title="Click to show/hide details">'
+                + '<div class="lua-item-title">' + _kindBadge(it) + name + ' <span class="lua-item-id">App ' + appId + '</span></div>'
+                + '<div class="lua-item-meta compact">' + _escape(shortMeta.join(' · ')) + '</div>'
                 + '</div>'
-                + '<div class="lua-item-side">'
-                + '<div class="lua-item-badges">' + badges + '</div>'
                 + '<div class="lua-item-actions">' + actions + '</div>'
                 + '</div>'
+                + details
                 + '</div>';
         });
         list.innerHTML = html;
@@ -386,7 +411,17 @@ window.LuaManager = (function () {
         if (list) {
             list.addEventListener('click', function (e) {
                 var btn = e.target.closest('[data-lua-action]');
-                if (!btn) return;
+                if (!btn) {
+                    var toggle = e.target.closest('[data-lua-toggle]');
+                    if (toggle) {
+                        var tid = String(toggle.dataset.luaToggle || '');
+                        if (tid) {
+                            _expanded[tid] = !_expanded[tid];
+                            _render();
+                        }
+                    }
+                    return;
+                }
                 var appId = btn.dataset.appid;
                 var action = btn.dataset.luaAction;
                 var item = _items.find(function (it) { return String(it.app_id) === String(appId); })

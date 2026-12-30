@@ -1,3 +1,6 @@
-## 2.8.2
+## 2.8.3
 
-* Clarified DLC vs soundtrack counts: Risk of Rain 2 has 4 DLC expansions plus 3 soundtracks (7 store entries total). Steam's "Manage My 4 DLC" only counts `dlc`-type apps, while soundtracks are `music` apps. SteaMidra now resolves store types and shows the breakdown (`7 total · 4 DLC · 3 soundtracks`) in the store/library tooltips, done-button count, and Lua Manager.
+* Removed the pinned-manifest-version prompt; SteaMidra never writes or applies manifest pins for automatic imports/DLC/updates.
+* Fixed DLC missing on first store/in-app import (provider Lua DLC lines are no longer pruned by the auto manifest-override step).
+* Hubcap/Ryuu daily counters now update after each import (cache invalidated on download success, 2s worker check, 30s periodic refresh, API Keys page auto-refresh).
+* Lua Manager entries are now compact, collapsible rows with an arrow to expand details, Lua paths and DLC/soundtrack entries.

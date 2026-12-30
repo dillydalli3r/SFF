@@ -594,7 +594,7 @@ STORE_PAGE_JS = r"""
     if (currentAppId && document.visibilityState !== 'hidden') {
       refreshStatus(false);
     }
-  }, 30000);
+  }, 15000);
   document.addEventListener('visibilitychange', function () {
     if (document.visibilityState === 'visible' && currentAppId) {
       refreshStatus(false);
