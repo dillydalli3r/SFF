@@ -327,8 +327,8 @@ def get_oureverday(dest, app_id):
         f.write(_build_lua_from_provider(app_id, app_info.get("common", {}).get("name", ""), depots, keys_dict, dlc_app_ids, manifest_map, manifest_sizes, app_info))
 
     try:
-        from sff.lua.dlc_appid_enricher import append_depotless_dlcs
-        append_depotless_dlcs(lua_path, app_id)
+        from sff.lua.dlc_appid_enricher import append_store_dlcs
+        append_store_dlcs(lua_path, app_id)
     except Exception:
         pass
 
@@ -521,12 +521,11 @@ def get_hubcap(dest, app_id, depotcache = None, hubcap_key = None, allow_prompt 
                 f.write(lua_bytes)
             _update_fallback_depotkeys(lua_bytes)
             try:
-                from sff.lua.dlc_appid_enricher import append_depotless_dlcs, append_store_dlcs
-                appended = append_depotless_dlcs(lua_path, app_id)
-                append_store_dlcs(lua_path, app_id)
+                from sff.lua.dlc_appid_enricher import append_store_dlcs
+                appended = append_store_dlcs(lua_path, app_id)
                 if appended:
                     logger.debug(
-                        "hubcap: appended %d depotless dlc line(s) for %s",
+                        "hubcap: appended %d store dlc line(s) for %s",
                         appended, app_id,
                     )
             except Exception as e:
@@ -731,8 +730,7 @@ def _ryuu_save_lua(lua_bytes, dest, app_id):
         f.write(lua_bytes)
     _update_fallback_depotkeys(lua_bytes)
     try:
-        from sff.lua.dlc_appid_enricher import append_depotless_dlcs, append_store_dlcs
-        append_depotless_dlcs(lua_path, app_id)
+        from sff.lua.dlc_appid_enricher import append_store_dlcs
         append_store_dlcs(lua_path, app_id)
     except Exception:
         pass
@@ -808,8 +806,8 @@ def get_depotbox(dest, app_id, depotbox_key=None):
         lua_path.write_text(lua_text, encoding="utf-8")
         _update_fallback_depotkeys(lua_text.encode("utf-8"))
         try:
-            from sff.lua.dlc_appid_enricher import append_depotless_dlcs
-            append_depotless_dlcs(lua_path, app_id)
+            from sff.lua.dlc_appid_enricher import append_store_dlcs
+            append_store_dlcs(lua_path, app_id)
         except Exception:
             pass
         print(Fore.GREEN + f"[OK] DepotBox: Downloaded Lua for {app_id}" + Style.RESET_ALL)

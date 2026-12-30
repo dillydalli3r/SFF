@@ -507,20 +507,17 @@ class StorePluginService(QObject):
     def _handle_dlc_add_on_gui_thread(self, parent_id: str, dlc_ids_json: str, source: str) -> None:
         try:
             with self._lock:
-                batch = self._dlc_batches.get(parent_id)
                 job = self._jobs.get(parent_id)
-            if batch is None or job is None:
-                ids = json.loads(dlc_ids_json) if dlc_ids_json else []
-                with self._lock:
-                    self._dlc_batches[parent_id] = {
-                        "queue": list(ids),
-                        "current": None,
-                        "failed": [],
-                        "done": 0,
-                        "total": len(ids),
-                        "source": source,
-                    }
-            self._start_next_dlc(parent_id)
+                if job is not None:
+                    job["state"] = "running"
+                    job["message"] = "Fetching DLC via providers…"
+                    job["updated_at"] = time.time()
+            if self._bridge is not None and hasattr(
+                self._bridge, "download_missing_dlc"
+            ):
+                self._bridge.download_missing_dlc(parent_id, source or "auto")
+            else:
+                raise RuntimeError("Missing-DLC bridge is not available")
         except Exception as exc:
             logger.exception("Store plugin could not start DLC add for %s: %s", parent_id, exc)
             with self._lock:
@@ -729,6 +726,7 @@ class StorePluginService(QObject):
             "download_ddmod",
             "download_older_auto",
             "import_local_lua",
+            "download_dlc_batch",
         ):
             return
         with self._lock:

@@ -1,3 +1,10 @@
+## 2.8.1
+
+### Fixed
+
+* **DLC adding on owned games (e.g. Risk of Rain 2)** — the store/library DLC button now pulls the parent Lua from the provider fallback chain (Ryuu Premium → Hubcap → free fallback), merges all DLC app ids, depot keys and manifests into the parent Lua/SLSsteam config in one pass, and no longer stalls waiting on per-DLC Steam CM appinfo lookups.
+* **Provider preference** — automatic mode prefers an active Ryuu Premium (unlimited) key first, then Hubcap, then the free fallback.
+
 ## 2.8.0
 
 ### New

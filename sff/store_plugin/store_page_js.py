@@ -84,6 +84,8 @@ STORE_PAGE_JS = r"""
     if (m) return m[1];
     m = location.pathname.match(/\/app\/(\d+)/i);
     if (m) return m[1];
+    m = location.pathname.match(/\/dlc\/(\d+)/i);
+    if (m) return m[1];
     var input = document.querySelector('input[name="navdata_appid"]');
     if (input && /^\d+$/.test(input.value || '')) return input.value;
     return null;

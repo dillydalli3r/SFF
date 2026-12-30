@@ -815,7 +815,14 @@ def resolve_provider_order(
     }
 
     if pref == "auto":
-        candidates = ["hubcap", "ryuu"]
+        # Ryuu Premium is unlimited, so prefer it first when available;
+        # otherwise use Hubcap before the other Ryuu tier.
+        ryuu_premium = bool(
+            ryuu.get("ok")
+            and ryuu.get("tier") == "premium"
+            and ryuu.get("can_make_requests")
+        )
+        candidates = ["ryuu", "hubcap"] if ryuu_premium else ["hubcap", "ryuu"]
     elif pref in ("hubcap", "ryuu"):
         candidates = [pref, "ryuu" if pref == "hubcap" else "hubcap"]
     else:

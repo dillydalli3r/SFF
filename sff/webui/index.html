@@ -613,7 +613,7 @@ start YourGame-Shipping.exe</pre>
                 <div class="lua-provider-search-bar">
                     <input type="text" id="lua-provider-search-input" class="lua-search-input" placeholder="Search game name or App ID (e.g. Portal 2 or 620)..." autocomplete="off">
                     <select id="lua-provider-search-source" class="lua-provider-source" data-tooltip="Provider preference for the import (falls back automatically if unavailable)">
-                        <option value="auto">Auto (Hubcap → Ryuu → Free)</option>
+                        <option value="auto">Auto (best available provider)</option>
                         <option value="hubcap">Hubcap</option>
                         <option value="ryuu">Ryuu</option>
                         <option value="oureveryday">MidraEveryDay (free)</option>
@@ -1199,7 +1199,7 @@ start YourGame-Shipping.exe</pre>
                     <div class="apikey-head">
                         <div>
                             <h2 class="section-title">Hubcap Manifest</h2>
-                            <p class="apikey-sub">Daily-limited manifest library. Preferred first tier for automatic fallback; quota is checked before every download.</p>
+                            <p class="apikey-sub">Daily-limited manifest library. Used automatically when Ryuu Premium is unavailable; quota is checked before every download.</p>
                         </div>
                         <span class="apikey-state" id="apikey-hubcap-state">Checking…</span>
                     </div>
@@ -1225,7 +1225,7 @@ start YourGame-Shipping.exe</pre>
                     <div class="apikey-head">
                         <div>
                             <h2 class="section-title">Ryuu's Manifests</h2>
-                            <p class="apikey-sub">Premium removes daily limits; free accounts get 50 downloads/day. Premium and auth-code keys are detected automatically.</p>
+                            <p class="apikey-sub">Premium removes daily limits and is preferred first when active; free accounts get 50 downloads/day. Premium and auth-code keys are detected automatically.</p>
                         </div>
                         <span class="apikey-state" id="apikey-ryuu-state">Checking…</span>
                     </div>

@@ -75,6 +75,7 @@ from sff.gui.bridges.download_bridge import (
     _bridge_download_game_fastest,
     _bridge_download_game_version,
     _bridge_download_game_version_native,
+    _bridge_download_missing_dlc,
     _bridge_download_older_version_auto,
     _bridge_download_game_with_source,
     _bridge_import_local_lua,
@@ -1383,6 +1384,10 @@ class WebBridge(QObject):
     @pyqtSlot(str, str)
     def download_dlc_oureveryday(self, dlc_appid, parent_appid):
         return _bridge_download_dlc_oureveryday(self, dlc_appid, parent_appid)
+    @pyqtSlot(str, str)
+    @pyqtSlot(str)
+    def download_missing_dlc(self, parent_appid, source="auto"):
+        return _bridge_download_missing_dlc(self, parent_appid, source)
     @pyqtSlot(str, str, str)
     def download_game_version(self, app_id, manifest_override_json, source='oureveryday'):
         return _bridge_download_game_version(self, app_id, manifest_override_json, source)

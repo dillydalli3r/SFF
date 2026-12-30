@@ -1016,6 +1016,190 @@ def _bridge_download_dlc_oureveryday(bridge, dlc_appid, parent_appid):
     bridge._run_async(_do, on_done=_on_done)
 
 
+def _bridge_download_missing_dlc(bridge, parent_appid, source="auto"):
+    """Add all missing DLC for an already-owned game via the provider chain.
+
+    Pulls the parent Lua from Hubcap / Ryuu / free fallback (which carries all
+    DLC appids, depot keys and manifests), merges its addappid/setManifestid
+    lines into the parent ``stplug-in/<appid>.lua`` without touching game
+    files, writes depot keys to config.vdf, and registers the DLC entries with
+    SLSsteam.  This avoids the old per-DLC Steam CM appinfo lookup that could
+    stall for 35s per DLC on games the SteamCMD mirror has no depot data for.
+    """
+    parent_appid = str(parent_appid or "").strip()
+    if not parent_appid.isdigit():
+        bridge._emit_task_result("download_dlc_batch", False, "Invalid App ID", app_id=parent_appid)
+        return
+
+    def _do():
+        import json as _json
+        import re as _re
+        import shutil as _shutil
+        import tempfile as _tempfile
+        from pathlib import Path as _Path
+
+        steam_path = bridge._steam_path
+        if not steam_path:
+            return (False, "Steam path not configured", 0)
+        steam = _Path(steam_path)
+        try:
+            from sff.store_plugin import dlc_state
+            from sff.lua.choices import download_lua_direct
+            from sff.lua.manager import parse_lua_contents
+            from sff.core.utils import sff_data_dir
+        except Exception as exc:
+            return (False, f"Internal error: {exc}", 0)
+
+        def emit(status_text, pct):
+            bridge.download_progress.emit(_json.dumps({
+                "app_id": parent_appid,
+                "status": status_text,
+                "progress": pct,
+            }))
+
+        emit("Checking missing DLC…", 5)
+        status = dlc_state.get_dlc_status(
+            steam, parent_appid, data_dir=sff_data_dir(), force_store=True
+        )
+        missing = [str(x) for x in (status.get("missing_ids") or []) if str(x).isdigit()]
+        if not missing:
+            emit("Complete", 100)
+            return (True, "All DLC are already added", 0)
+
+        emit("Fetching DLC Lua from providers…", 15)
+        tmpdir = _Path(_tempfile.mkdtemp(prefix="steamidra_dlc_"))
+        provider_text = ""
+        try:
+            try:
+                lua_path = download_lua_direct(
+                    tmpdir,
+                    parent_appid,
+                    source or None,
+                    steam_path=steam,
+                    fallback=True,
+                )
+            except Exception as exc:
+                logger.debug("download_missing_dlc: provider Lua fetch failed: %s", exc)
+                lua_path = None
+            if lua_path and _Path(lua_path).exists():
+                try:
+                    provider_text = _Path(lua_path).read_text(encoding="utf-8", errors="replace")
+                except Exception:
+                    provider_text = ""
+        finally:
+            try:
+                _shutil.rmtree(tmpdir, ignore_errors=True)
+            except Exception:
+                pass
+
+        emit("Merging DLC into parent Lua…", 60)
+        stplug = steam / "config" / "stplug-in"
+        stplug.mkdir(parents=True, exist_ok=True)
+        lua_path = stplug / f"{parent_appid}.lua"
+        existing_text = ""
+        if lua_path.exists():
+            try:
+                existing_text = lua_path.read_text(encoding="utf-8", errors="replace")
+            except Exception:
+                existing_text = ""
+        lines = [ln for ln in existing_text.splitlines() if ln.strip()]
+        if not lines:
+            lines = [f"addappid({parent_appid})"]
+        existing_norm = {ln.strip() for ln in lines if ln.strip()}
+        appended = 0
+        line_re = _re.compile(r"^(addappid|setManifestid|addtoken|adddepot)\s*\(", _re.I)
+        if provider_text:
+            for raw in provider_text.splitlines():
+                line = raw.strip()
+                if not line or not line_re.match(line):
+                    continue
+                if line not in existing_norm:
+                    lines.append(line)
+                    existing_norm.add(line)
+                    appended += 1
+        # Guarantee every store-listed missing DLC app id is announced even
+        # if the provider Lua omitted it.
+        for did in missing:
+            line = f"addappid({did})"
+            if line not in existing_norm:
+                lines.append(line)
+                existing_norm.add(line)
+                appended += 1
+        merged_text = "\n".join(lines).rstrip() + "\n"
+        try:
+            lua_path.write_text(merged_text, encoding="utf-8")
+        except Exception as exc:
+            return (False, f"Failed to write parent Lua: {exc}", 0)
+
+        # Write any depot decryption keys carried by the provider Lua.
+        try:
+            parsed = parse_lua_contents(merged_text, lua_path, app_id_hint=parent_appid)
+            if parsed is not None:
+                from sff.lua.writer import ConfigVDFWriter
+                ConfigVDFWriter(steam).add_decryption_keys_to_config(parsed)
+        except Exception as exc:
+            logger.debug("download_missing_dlc: config.vdf key merge failed: %s", exc)
+
+        emit("Registering DLC with SLSsteam…", 85)
+        try:
+            if sys.platform.startswith("linux"):
+                from sff.linux.yaml_config import add_additional_app, add_dlc_data
+                from sff.lua.installed import _slssteam_config_path
+                cfg = _slssteam_config_path()
+                names = {
+                    str(e.get("app_id")): str(e.get("name") or "")
+                    for e in (status.get("entries") or [])
+                }
+                if cfg:
+                    for did in missing:
+                        try:
+                            add_additional_app(cfg, did)
+                        except Exception as exc:
+                            logger.debug("download_missing_dlc: add_additional_app %s failed: %s", did, exc)
+                        try:
+                            name = names.get(did, "")
+                            if name.lower().startswith("dlc "):
+                                name = ""
+                            add_dlc_data(cfg, parent_appid, did, name)
+                        except Exception as exc:
+                            logger.debug("download_missing_dlc: add_dlc_data %s failed: %s", did, exc)
+                try:
+                    if hasattr(bridge._ui, "sls_man") and bridge._ui.sls_man:
+                        bridge._ui.sls_man.add_ids([int(x) for x in missing])
+                except Exception:
+                    pass
+            elif sys.platform == "win32":
+                try:
+                    if hasattr(bridge._ui, "app_list_man") and bridge._ui.app_list_man:
+                        bridge._ui.app_list_man.add_ids([int(x) for x in missing])
+                except Exception:
+                    pass
+        except Exception as exc:
+            logger.warning("download_missing_dlc: SLSsteam registration failed: %s", exc)
+
+        emit("Complete", 100)
+        return (
+            True,
+            f"Added {len(missing)} missing DLC via SteaMidra"
+            + (" (from provider Lua)" if provider_text else " (appid-only fallback)"),
+            len(missing),
+        )
+
+    def _on_done(result):
+        if isinstance(result, tuple) and len(result) >= 2:
+            ok, msg = bool(result[0]), str(result[1])
+        else:
+            ok, msg = False, "DLC add failed"
+        bridge._emit_task_result(
+            "download_dlc_batch",
+            ok,
+            msg,
+            app_id=parent_appid,
+        )
+
+    bridge._run_async(_do, on_done=_on_done)
+
+
 # ── Version download ──────────────────────────────────────────────────
 
 def _bridge_download_game_version(bridge, app_id, manifest_override_json, source='oureveryday'):
