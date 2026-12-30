@@ -409,11 +409,14 @@ def patch_slssteam_config(steam_type: str, print_fn=print) -> bool:
         # Always keep SLSsteam's launch notification off, even for configs
         # already marked by headcrab/older SteaMidra builds (the marker used
         # to make us skip this and leave NotifyInit: yes in place).
+        from sff.linux.yaml_config import update_yaml_boolean_value, disable_slssteam_notifications
         if re.search(r"^\s*NotifyInit:\s*(?:yes|true)\b", text, re.MULTILINE | re.IGNORECASE):
-            from sff.linux.yaml_config import update_yaml_boolean_value
             if update_yaml_boolean_value(config_path, "NotifyInit", False):
                 print_fn(Fore.GREEN + "Disabled SLSsteam launch notification (NotifyInit: no)." + Style.RESET_ALL)
                 text = config_path.read_text(encoding="utf-8")
+        if disable_slssteam_notifications(config_path):
+            print_fn(Fore.GREEN + "Disabled SLSsteam desktop notifications (LogLevels Notify bits cleared)." + Style.RESET_ALL)
+            text = config_path.read_text(encoding="utf-8")
         if marker.exists():
             return False  # already patched by headcrab or us
         patches = {
@@ -977,6 +980,14 @@ def ensure_slssteam_registration(steam_path, parsed, ui=None, print_fn=None):
         app_id = ""
     if not app_id:
         return False
+
+    # Silence SLSsteam's "Config reloaded!" toast before we touch config.
+    try:
+        cfg = get_slssteam_config_dir(detect_steam_type()) / "config.yaml"
+        from sff.linux.yaml_config import disable_slssteam_notifications
+        disable_slssteam_notifications(cfg)
+    except Exception:
+        pass
 
     manager = getattr(ui, "sls_man", None) if ui is not None else None
     if manager is None:

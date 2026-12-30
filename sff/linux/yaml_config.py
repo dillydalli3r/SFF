@@ -285,6 +285,42 @@ def ensure_slssteam_api_enabled(config_path: Path) -> bool:
     return update_yaml_boolean_value(config_path, "API", True)
 
 
+def disable_slssteam_notifications(config_path: Path) -> bool:
+    """Clear SLSsteam's NotifyShort/NotifyLong bits from LogLevels.
+
+    SLSsteam shows desktop notifications for "Loaded successfully" and
+    "Config reloaded!" whenever its config changes (which SteaMidra does on
+    every import/removal). Turning off the notification bits keeps the log
+    file useful while stopping the popup noise.
+    """
+    try:
+        content = _read_config(config_path)
+        if content is None:
+            return False
+        pat = re.compile(r"^(\s*)LogLevels\s*:\s*(0x[0-9a-fA-F]+|\d+)", re.MULTILINE)
+        match = pat.search(content)
+        if not match:
+            return False
+        indent, raw = match.group(1), match.group(2)
+        try:
+            value = int(raw, 0)
+        except ValueError:
+            return False
+        wanted = value & ~0xC0  # clear NotifyShort (0x40) + NotifyLong (0x80)
+        if wanted == value:
+            return False
+        replacement = f"{indent}LogLevels: 0x{wanted:02x}"
+        new_content = content[:match.start()] + replacement + content[match.end():]
+        _create_backup(config_path)
+        if _atomic_write(config_path, new_content):
+            logger.info(f"Disabled SLSsteam notifications (LogLevels 0x{wanted:02x}) in {config_path}")
+            return True
+        return False
+    except OSError as e:
+        logger.error(f"Failed to disable SLSsteam notifications: {e}", exc_info=True)
+        return False
+
+
 # ---------------------------------------------------------------------------
 # AdditionalApps
 # ---------------------------------------------------------------------------
@@ -322,7 +358,7 @@ def _init_config_with_app(config_path: Path, app_id: str, comment: str) -> bool:
         f"FakeName: \"\"\n"
         f"FakeEmail: \"\"\n"
         f"FakeWalletBalance: 0\n"
-        f"LogLevel: 2\n"
+        f"LogLevels: 0x3f\n"
         f"DumpClientInterfaces: no\n"
         f"ExtendedLogging: no\n"
     )
