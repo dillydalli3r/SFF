@@ -46,6 +46,18 @@ _ANSI_RE = re.compile(r'\x1b\[[0-9;]*m')
 _DDMOD_PCT_RE = re.compile(r"^\s*(\d{1,3}(?:\.\d+)?)%\s")
 
 
+def _fast_import_metadata(app_id):
+    """No-prompt, short-timeout metadata + display name for imports."""
+    try:
+        from sff.gui.bulk_import import fetch_app_info_fast, lookup_game_name_fast
+        info = fetch_app_info_fast(str(app_id)) or {}
+        name = lookup_game_name_fast(str(app_id), info)
+        return info, (name or f"App {app_id}")
+    except Exception:
+        return {}, f"App {app_id}"
+
+
+
 # ── Private helpers used ONLY by download-domain methods ──────────────
 
 def _bridge_auto_update_was_registered(bridge, app_id) -> bool:
@@ -127,6 +139,7 @@ def _bridge_show_linux_fastest_workflow_notice(bridge, app_id):
     }))
 
 
+
 # ── Public download-domain functions (were @pyqtSlot methods) ────────
 
 def _bridge_download_game_fastest(bridge, app_id):
@@ -205,7 +218,6 @@ def _bridge_run_local_import(bridge, app_id, lua_path, manifest_folder=''):
         from sff.steam_tools_compat import install_lua_to_steam
         from sff.lua.writer import ACFWriter, ConfigVDFWriter
         from sff.core.storage.vdf import ensure_library_has_app
-        from sff.zip import read_lua_from_zip
 
         steam_path = bridge._steam_path
         dest = _Path(bridge._active_library) if bridge._active_library else steam_path
@@ -228,7 +240,10 @@ def _bridge_run_local_import(bridge, app_id, lua_path, manifest_folder=''):
         lua_install_file = lua_file
         if lua_file.suffix.lower() in (".zip", ".rar", ".7z"):
             _dc = (steam_path / "depotcache") if steam_path else None
-            lua_text = read_lua_from_zip(lua_file, decode=True, depotcache=_dc)
+            from sff.zip import read_lua_bundle_from_archive
+            lua_text, lua_hint = read_lua_bundle_from_archive(
+                lua_file, decode=True, depotcache=_dc
+            )
             if not lua_text:
                 bridge.download_progress.emit(json.dumps({
                     "app_id": app_id, "status": "Error: Could not find .lua file inside archive", "progress": 0
@@ -236,7 +251,8 @@ def _bridge_run_local_import(bridge, app_id, lua_path, manifest_folder=''):
                 return False
         else:
             lua_text = lua_file.read_text(encoding="utf-8", errors="replace")
-        parsed = parse_lua_contents(lua_text, lua_file)
+            lua_hint = lua_file.stem
+        parsed = parse_lua_contents(lua_text, lua_file, app_id_hint=lua_hint)
         if not parsed:
             bridge.download_progress.emit(json.dumps({
                 "app_id": app_id, "status": "Error: Failed to parse Lua", "progress": 0
@@ -244,7 +260,8 @@ def _bridge_run_local_import(bridge, app_id, lua_path, manifest_folder=''):
             return False
         actual_app_id = str(parsed.app_id)
         try:
-            saved_dir = _Path.cwd() / "saved_lua"
+            from sff.lua.installed import saved_lua_dir as _saved_lua_dir
+            saved_dir = _saved_lua_dir()
             saved_dir.mkdir(parents=True, exist_ok=True)
             lua_install_file = saved_dir / f"{actual_app_id}.lua"
             lua_install_file.write_text(lua_text, encoding="utf-8")
@@ -255,17 +272,7 @@ def _bridge_run_local_import(bridge, app_id, lua_path, manifest_folder=''):
                     pass
         except Exception:
             pass
-        app_info = {}
-        try:
-            from sff.gui.bulk_import import fetch_app_info_fast
-            app_info = fetch_app_info_fast(actual_app_id) or {}
-        except Exception:
-            app_info = {}
-        try:
-            from sff.network.http_utils import get_game_name as _get_game_name
-            _gn = str((app_info.get("common", {}) or {}).get("name") or _get_game_name(actual_app_id) or "")
-        except Exception:
-            _gn = str((app_info.get("common", {}) or {}).get("name") or "")
+        app_info, _gn = _fast_import_metadata(actual_app_id)
         try:
             from sff.core.storage.vdf import pick_steam_library as _pick_lib
             _picked = _pick_lib(steam_path, app_id=actual_app_id, game_name=_gn, active_library=bridge._active_library)
@@ -1154,8 +1161,8 @@ def _native_install_pinned(bridge, app_id, lua_path, manifest_override, skip_aut
 
     steam_path = bridge._steam_path
     try:
-        from sff.network.http_utils import get_game_name as _get_game_name
-        _gn = str(_get_game_name(str(app_id)) or "")
+        from sff.lua.metadata import lookup_game_name
+        _gn = str(lookup_game_name(str(app_id)) or "")
     except Exception:
         _gn = ""
     from sff.core.storage.vdf import pick_steam_library as _pick_lib
@@ -1585,25 +1592,28 @@ def _bridge_download_game_ddmod(bridge, app_id, source, lua_path, manifest_folde
             }))
 
             lua_install_file = lua_file
+            lua_hint = lua_file.stem
             # Archives: extract lua text and seed depotcache with any embedded manifests
             if lua_file.suffix.lower() in ('.zip', '.rar', '.7z'):
-                from sff.zip import read_lua_from_zip
+                from sff.zip import read_lua_bundle_from_archive
                 _dc = (steam_path / "depotcache") if steam_path else None
-                lua_text = read_lua_from_zip(lua_file, decode=True, depotcache=_dc)
+                lua_text, lua_hint = read_lua_bundle_from_archive(
+                    lua_file, decode=True, depotcache=_dc
+                )
                 if not lua_text:
                     return (False, "Could not find .lua file inside archive")
-                lua_install_file = lua_dest / f"{app_id}.lua"
+                lua_install_file = lua_dest / f"{str(app_id)}.lua"
                 lua_install_file.write_text(lua_text, encoding="utf-8")
             else:
                 lua_text = lua_file.read_text(encoding="utf-8", errors="replace")
-            parsed = parse_lua_contents(lua_text, lua_file)
+            parsed = parse_lua_contents(lua_text, lua_file, app_id_hint=lua_hint)
             if not parsed or not parsed.depots:
                 return (False, "Failed to parse Lua — no depot info found")
-            try:
-                from sff.network.http_utils import get_game_name as _get_game_name
-                _gn = str(_get_game_name(str(parsed.app_id or app_id)) or "")
-            except Exception:
-                _gn = ""
+            _eff_app_id = str(parsed.app_id or app_id)
+            if lua_file.suffix.lower() in ('.zip', '.rar', '.7z') and _eff_app_id != str(app_id):
+                lua_install_file = lua_dest / f"{_eff_app_id}.lua"
+                lua_install_file.write_text(lua_text, encoding="utf-8")
+            _app_info, _gn = _fast_import_metadata(_eff_app_id)
             try:
                 from sff.core.storage.vdf import pick_steam_library as _pick_lib
                 _picked = _pick_lib(steam_path, app_id=str(parsed.app_id or app_id), game_name=_gn, active_library=bridge._active_library)
@@ -1621,17 +1631,20 @@ def _bridge_download_game_ddmod(bridge, app_id, source, lua_path, manifest_folde
             # Kill Steam before writing config files — Steam locks
             # config.vdf while running, which blocks depot key writes and
             # causes "Content Still Encrypted" on launch.
-            try:
-                from sff.core.processes import SteamProcess, is_proc_running
-                _sp = SteamProcess(steam_path)
-                if is_proc_running(_sp.exe_name):
-                    _sp.kill()
-                    import time as _t3
-                    _w = 0
-                    while is_proc_running(_sp.exe_name) and _w < 20:
-                        _t3.sleep(0.5); _w += 0.5
-            except Exception:
-                pass
+            # Local imports must apply live without bouncing Steam. Config.vdf
+            # writes are atomic and SLSsteam/LumaCore watch their config dirs.
+            if source != "local":
+                try:
+                    from sff.core.processes import SteamProcess, is_proc_running
+                    _sp = SteamProcess(steam_path)
+                    if is_proc_running(_sp.exe_name):
+                        _sp.kill()
+                        import time as _t3
+                        _w = 0
+                        while is_proc_running(_sp.exe_name) and _w < 20:
+                            _t3.sleep(0.5); _w += 0.5
+                except Exception:
+                    pass
 
             if sys.platform == "win32":
                 # Calls install_lua_to_steam, ConfigVDFWriter.add_decryption_keys_to_config,
@@ -2070,13 +2083,16 @@ def _bridge_import_local_lua(bridge, app_id, lua_path, manifest_folder=''):
 
             lua_install_file = lua_file
             if lua_file.suffix.lower() in (".zip", ".rar", ".7z"):
-                from sff.zip import read_lua_from_zip
-                lua_text = read_lua_from_zip(lua_file, decode=True, depotcache=steam_path / "depotcache")
+                from sff.zip import read_lua_bundle_from_archive
+                lua_text, lua_hint = read_lua_bundle_from_archive(
+                    lua_file, decode=True, depotcache=steam_path / "depotcache"
+                )
                 if not lua_text:
                     return (False, "Could not find .lua file inside archive")
             else:
                 lua_text = lua_file.read_text(encoding="utf-8", errors="replace")
-            parsed = parse_lua_contents(lua_text, lua_file)
+                lua_hint = lua_file.stem
+            parsed = parse_lua_contents(lua_text, lua_file, app_id_hint=lua_hint)
             if not parsed:
                 return (False, "Failed to parse Lua")
             actual_app_id = str(parsed.app_id)
@@ -2092,17 +2108,7 @@ def _bridge_import_local_lua(bridge, app_id, lua_path, manifest_folder=''):
                         pass
             except Exception:
                 pass
-            app_info = {}
-            try:
-                from sff.gui.bulk_import import fetch_app_info_fast
-                app_info = fetch_app_info_fast(actual_app_id) or {}
-            except Exception:
-                app_info = {}
-            try:
-                from sff.network.http_utils import get_game_name as _get_game_name
-                _game_name = str((app_info.get("common", {}) or {}).get("name") or _get_game_name(actual_app_id) or "")
-            except Exception:
-                _game_name = str((app_info.get("common", {}) or {}).get("name") or "")
+            app_info, _game_name = _fast_import_metadata(actual_app_id)
             from sff.core.storage.vdf import pick_steam_library as _pick_lib
             dest = _pick_lib(
                 steam_path,

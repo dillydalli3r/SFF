@@ -27,6 +27,7 @@
     var aggregateTotal = 0;
     var aggregateProcessed = 0;
     var resultsByPath = Object.create(null);
+    var batchActive = false;
 
     function _$(id) { return document.getElementById(id); }
 
@@ -103,6 +104,7 @@
         aggregateTotal = 0;
         aggregateProcessed = 0;
         resultsByPath = Object.create(null);
+        batchActive = false;
     }
 
     function _showAggregate() {
@@ -149,7 +151,10 @@
         var i = p.indexOf(marker);
         if (i < 0) return p;
         var tail = p.slice(i + marker.length);
-        return tail.replace(/^[\\\/]+/, '');
+        tail = tail.replace(/^[\\\/]+/, '');
+        // Drop-temp duplicate suffix (3948120__1.zip) shown as 3948120.zip.
+        tail = tail.replace(/__\d+(?=\.[^.]+$)/, '');
+        return tail;
     }
 
     function _renderResult(rec) {
@@ -162,6 +167,7 @@
             : (rec.ok ? 'bulk-result-ok' : 'bulk-result-fail');
         li.className = 'bulk-result-item ' + cls;
         var msg = _displayPath(rec);
+        if (rec.game_name) msg = rec.game_name + ' — ' + msg;
         if (rec.app_id) msg += ' [App ' + rec.app_id + ']';
         if (rec.reason) msg += ' — ' + rec.reason;
         if (rec.failing_step) msg += ' (' + rec.failing_step + ')';
@@ -179,6 +185,7 @@
             var rec = {
                 path: payload.file,
                 app_id: payload.app_id || '',
+                game_name: payload.game_name || '',
                 ok: payload.ok !== false,
                 reason: payload.reason || '',
                 failing_step: payload.failing_step || '',
@@ -190,9 +197,13 @@
 
     function _onTaskFinished(payload) {
         if (!payload || payload.task !== 'bulk_import') return;
+        batchActive = false;
         // Hide aggregate bar on cancel/failure
         if (!payload.success) {
             _resetUI();
+        }
+        if (payload.success && window.LuaManager && LuaManager.refresh) {
+            try { LuaManager.refresh(); } catch (e) {}
         }
         // Use the bridge-side summary as the source of truth for the
         // final render; replace any partial UI rows the per-file
@@ -257,6 +268,10 @@
     }
 
     function _enqueueDrop(files) {
+        if (!batchActive) {
+            _resetUI();
+        }
+        batchActive = true;
         var classified = _classifyDrop(files);
         // Render skipped non-import drops immediately; they never reach
         // the bridge.
@@ -265,6 +280,7 @@
             localSkipped = localSkipped.concat(classified.skipped);
         }
         if (!classified.importable.length) {
+            batchActive = false;
             return;
         }
         _showAggregate();
@@ -327,6 +343,7 @@
             card.addEventListener('click', function (e) {
                 e.preventDefault();
                 _resetUI();
+                batchActive = true;
                 _showAggregate();
                 if (window.Bridge && Bridge.call) {
                     Bridge.call('open_folder_scan');
@@ -338,12 +355,25 @@
             archive.addEventListener('click', function (e) {
                 e.preventDefault();
                 if (!(window.Bridge && Bridge.callSync && Bridge.call)) return;
-                Bridge.callSync('open_archive_dialog', function(path) {
-                    if (!path) return;
-                    _resetUI();
-                    _showAggregate();
-                    Bridge.call('enqueue_dropped_files', JSON.stringify([path]));
-                });
+                if (Bridge.getPy && Bridge.getPy() && typeof Bridge.getPy().open_lua_files_dialog === 'function') {
+                    Bridge.callSync('open_lua_files_dialog', function(json) {
+                        var paths = [];
+                        try { paths = JSON.parse(json || '[]'); } catch (err) { paths = []; }
+                        if (!paths || !paths.length) return;
+                        _resetUI();
+                        batchActive = true;
+                        _showAggregate();
+                        Bridge.call('enqueue_dropped_files', JSON.stringify(paths));
+                    });
+                } else {
+                    Bridge.callSync('open_archive_dialog', function(path) {
+                        if (!path) return;
+                        _resetUI();
+                        batchActive = true;
+                        _showAggregate();
+                        Bridge.call('enqueue_dropped_files', JSON.stringify([path]));
+                    });
+                }
             });
         }
     }
@@ -381,6 +411,8 @@
         _wireFolderScan();
         _wireCancel();
         _wireDropTarget(_$('drop-zone'));
+        // Allow dropping anywhere on the Lua Manager page as well.
+        _wireDropTarget(_$('page-luas'));
         // Quick Start area also accepts drops via the same enqueue path.
         var quickStart = document.querySelector('.section-group .section-title');
         // Wire the actual Quick Start container, not its title.

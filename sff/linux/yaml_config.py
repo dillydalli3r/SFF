@@ -454,6 +454,79 @@ def remove_additional_app(config_path: Path, app_id: str) -> bool:
     )
 
 
+def get_additional_apps(config_path: Path) -> list[str]:
+    """Return AppIDs currently listed in AdditionalApps."""
+    try:
+        content = _read_config(config_path)
+        if content is None:
+            return []
+        match = _RE_ADDITIONAL_APPS.search(content)
+        if not match:
+            return []
+        start = match.end()
+        if start < len(content) and content[start] == "\n":
+            start += 1
+        after = content[start:]
+        end_m = re.search(r"^[A-Za-z]", after, re.MULTILINE)
+        section = after[:end_m.start()] if end_m else after
+        apps: list[str] = []
+        for m in re.finditer(r"^\s*-\s*(\d+)\b", section, re.MULTILINE):
+            value = m.group(1)
+            if value not in apps:
+                apps.append(value)
+        return apps
+    except OSError:
+        return []
+
+
+def remove_dlc_data(config_path: Path, parent_app_id: str) -> bool:
+    """Remove a parent AppID block from DlcData, if present."""
+    try:
+        content = _read_config(config_path)
+        if content is None:
+            return False
+        header = _RE_DLC_DATA.search(content)
+        if not header:
+            return False
+        start = header.end()
+        if start < len(content) and content[start] == "\n":
+            start += 1
+        after = content[start:]
+        next_key = _RE_NEXT_KEY_SIMPLE.search(after)
+        sect_end = start + next_key.start() if next_key else len(content)
+        section = content[start:sect_end]
+        # Find the parent block: two-space indentation then <id>:
+        parent_re = re.compile(
+            rf"^( {{2}}){re.escape(str(parent_app_id))}\s*:\s*(?:#.*)?$",
+            re.MULTILINE,
+        )
+        pm = parent_re.search(section)
+        if not pm:
+            return False
+        block_start = pm.start()
+        rest = section[pm.end():]
+        # Parent child lines are indented more than two spaces; next parent or
+        # key ends the block.
+        end_rel = len(rest)
+        for line_m in re.finditer(r"(?m)^.*$", rest):
+            line = line_m.group(0)
+            if not line.strip():
+                continue
+            if len(line) - len(line.lstrip(" ")) <= 2:
+                end_rel = line_m.start()
+                break
+        new_section = section[:block_start] + section[pm.end() + end_rel:]
+        new_content = content[:start] + new_section + content[sect_end:]
+        _create_backup(config_path)
+        if _atomic_write(config_path, new_content):
+            logger.info(f"Removed DlcData for '{parent_app_id}' from {config_path}")
+            return True
+        return False
+    except OSError as e:
+        logger.error(f"Failed to remove DlcData for '{parent_app_id}': {e}", exc_info=True)
+        return False
+
+
 # ---------------------------------------------------------------------------
 # AppTokens
 # ---------------------------------------------------------------------------
@@ -526,6 +599,31 @@ def get_app_tokens(config_path: Path) -> Dict[str, str]:
     except OSError as e:
         logger.error(f"Failed to read AppTokens from {config_path}: {e}", exc_info=True)
     return tokens
+
+
+def remove_app_token(config_path: Path, app_id: str) -> bool:
+    """Remove an AppTokens entry for *app_id* if present."""
+    try:
+        content = _read_config(config_path)
+        if content is None:
+            return False
+        pat = re.compile(rf"^\s*{re.escape(str(app_id))}\s*:\s*[^\n]*\n?", re.MULTILINE)
+        section = _get_app_tokens_section(content)
+        if not section:
+            return False
+        start = content.find(section)
+        new_section = pat.sub("", section)
+        if new_section == section:
+            return False
+        new_content = content[:start] + new_section + content[start + len(section):]
+        _create_backup(config_path)
+        if _atomic_write(config_path, new_content):
+            logger.info(f"Removed AppToken for '{app_id}'")
+            return True
+        return False
+    except OSError as e:
+        logger.error(f"Failed to remove AppToken for '{app_id}': {e}", exc_info=True)
+        return False
 
 
 # ---------------------------------------------------------------------------

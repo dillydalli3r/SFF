@@ -66,6 +66,7 @@ class FileResult:
 
     path: Path
     app_id: Optional[str] = None
+    game_name: str = ""
     ok: bool = False
     skipped: bool = False
     reason: str = ""
@@ -119,11 +120,14 @@ def validate_lua_file(path: Path, depotcache=None):
         logger.exception("parse_lua_contents import failed: %s", exc)
         return None, str(exc)
 
+    lua_hint = None
     try:
         if path.suffix.lower() in (".zip", ".rar", ".7z"):
-            from sff.zip import read_lua_from_zip
+            from sff.zip import read_lua_bundle_from_archive
 
-            text = read_lua_from_zip(path, decode=True, depotcache=depotcache)
+            text, lua_hint = read_lua_bundle_from_archive(
+                path, decode=True, depotcache=depotcache
+            )
         else:
             text = path.read_text(encoding="utf-8", errors="replace")
     except Exception as exc:
@@ -132,7 +136,7 @@ def validate_lua_file(path: Path, depotcache=None):
     if not text:
         return None, SKIP_REASON_LUA_PARSE
 
-    parsed = parse_lua_contents(text, path)
+    parsed = parse_lua_contents(text, path, app_id_hint=lua_hint)
     if parsed is None:
         return None, SKIP_REASON_LUA_PARSE
     return parsed, None
@@ -191,28 +195,22 @@ def dedupe_against_in_flight(
     return unique, duplicates
 
 
-def fetch_app_info_fast(app_id: str) -> dict:
-    """Fetch app metadata (name/depots/branches) without blocking the GUI.
+def fetch_app_info_fast(app_id: str, timeout: float = 4.0) -> dict:
+    """Fetch app metadata (name/depots/branches) with a short timeout.
 
-    Prefers the SteamCMD HTTP mirror (fast, no login), then falls back to the
-    session provider if available.
+    Uses persistent cache -> bundled local catalogue -> SteamCMD HTTP mirror.
+    Never opens a Steam CM session (the old quick-provider fallback could
+    stall an import for 35s per file before any files were written).
     """
-    try:
-        from sff.network.steam_client import fetch_app_info_http
-        payload = fetch_app_info_http(str(app_id))
-        if isinstance(payload, dict) and payload:
-            return payload
-    except Exception as exc:
-        logger.debug("fetch_app_info_fast http failed for %s: %s", app_id, exc)
-    try:
-        from sff.network.steam_client import create_provider_for_current_thread
-        provider = create_provider_for_current_thread()
-        info = provider.get_single_app_info(int(app_id), quick=True)
-        if isinstance(info, dict):
-            return info
-    except Exception as exc:
-        logger.debug("fetch_app_info_fast provider failed for %s: %s", app_id, exc)
-    return {}
+    from sff.lua.metadata import fetch_app_info_fast as _fetch
+    return _fetch(str(app_id), timeout=timeout)
+
+
+def lookup_game_name_fast(app_id: str, app_info: dict | None = None) -> str:
+    """Resolve a game name without blocking on Steam CM or prompting stdin."""
+    from sff.lua.metadata import lookup_game_name
+    name = lookup_game_name(str(app_id), app_info=app_info)
+    return name or f"App {app_id}"
 
 
 def download_lua_game_linux(parsed, lib_path, steam_path, *, app_info=None,
@@ -247,11 +245,7 @@ def download_lua_game_linux(parsed, lib_path, steam_path, *, app_info=None,
             app_info = fetch_app_info_fast(appid)
         name = str(game_name or (app_info.get("common", {}) or {}).get("name") or "")
         if not name:
-            try:
-                from sff.network.http_utils import get_game_name
-                name = str(get_game_name(appid) or "")
-            except Exception:
-                name = ""
+            name = lookup_game_name_fast(appid, app_info)
         if not name:
             name = f"App {appid}"
         out["game_name"] = name
@@ -266,9 +260,29 @@ def download_lua_game_linux(parsed, lib_path, steam_path, *, app_info=None,
         depots_meta = app_info.get("depots", {}) if isinstance(app_info, dict) else {}
         if not isinstance(depots_meta, dict):
             depots_meta = {}
-        selected = filter_depots_by_os(list(keyed.keys()), app_info or {}, print_fn=log, os_name="linux")
+        keyed_ids = list(keyed.keys())
+        depots_meta_for_os = (app_info.get("depots", {}) if isinstance(app_info, dict) else {})
+        known_keyed = [
+            d for d in keyed_ids
+            if isinstance(depots_meta_for_os.get(d), dict)
+        ]
+        selected = filter_depots_by_os(
+            keyed_ids, app_info or {}, print_fn=log, os_name="linux"
+        )
+        # If the main app only ships Windows/macOS depots because it runs via
+        # Proton, the strict Linux filter can leave only DLC/OST depots (or
+        # nothing). Fall back to Windows depots (Proton) when no known Linux
+        # depot survived instead of downloading the wrong files.
+        if known_keyed and not any(d in known_keyed for d in selected):
+            relaxed = filter_depots_by_os(
+                keyed_ids, app_info or {}, print_fn=log, os_name="windows"
+            )
+            if any(d in known_keyed for d in relaxed):
+                selected = relaxed
+            else:
+                selected = keyed_ids
         if not selected:
-            selected = list(keyed.keys())
+            selected = keyed_ids
         out["selected_depots"] = selected
 
         manifests_all = dict(getattr(parsed, "manifest_overrides", {}) or {})
@@ -383,6 +397,7 @@ class BulkImportQueue:
         self._progress_cb = progress_cb
 
         self._lock = threading.Lock()
+        self._drain_lock = threading.Lock()
         self._queue: deque[QueueItem] = deque()
         self._cancel = threading.Event()
         self._draining = False
@@ -403,6 +418,20 @@ class BulkImportQueue:
         passing entries to the FIFO. Returns the results recorded for
         skipped/invalid entries so the caller can render them.
         """
+
+        # A new drop/folder batch after a completed auto-drain starts fresh:
+        # old seen path/hash sets used to make re-importing the same file
+        # report "duplicate" forever and kept old results in the summary.
+        with self._lock:
+            if not self._draining and not self._queue and self._processed > 0:
+                self._queue.clear()
+                self._processed = 0
+                self._total = 0
+                self._results = []
+                self._seen_paths = set()
+                self._seen_hashes = set()
+                self._lua_appids_in_batch = set()
+                self._cancel.clear()
 
         skipped_records: list[FileResult] = []
         unique, duplicates = dedupe_against_in_flight(
@@ -470,30 +499,33 @@ class BulkImportQueue:
 
     # ── Drain ────────────────────────────────────────────────────
 
-    def drain(self) -> BatchSummary:
-        """Process every queued file sequentially. Safe to call once per
-        batch. The caller (web bridge) typically runs this on a worker
-        thread so the UI thread stays responsive.
-        """
-
+    def is_draining(self) -> bool:
         with self._lock:
-            if self._draining:
-                logger.debug("BulkImportQueue.drain re-entered; ignoring")
-                return self._summary_locked()
-            self._draining = True
+            return bool(self._draining)
 
-        try:
-            while True:
-                with self._lock:
-                    if self._cancel.is_set() or not self._queue:
-                        break
-                    item = self._queue.popleft()
-                self._dispatch_one(item)
-        finally:
+    def drain(self) -> BatchSummary:
+        """Process every queued file sequentially.
+
+        Serialized with ``_drain_lock`` so two overlapping drop/scan workers
+        no longer hit the old "re-entered; ignoring" path and silently drop
+        files. If another drain is in progress the second caller waits, then
+        drains any files that were queued after it finished.
+        """
+        with self._drain_lock:
             with self._lock:
-                self._draining = False
-                summary = self._summary_locked()
-        return summary
+                self._draining = True
+            try:
+                while True:
+                    with self._lock:
+                        if self._cancel.is_set() or not self._queue:
+                            break
+                        item = self._queue.popleft()
+                    self._dispatch_one(item)
+            finally:
+                with self._lock:
+                    self._draining = False
+                    summary = self._summary_locked()
+            return summary
 
     # ── Per-file dispatch ────────────────────────────────────────
 
@@ -544,10 +576,9 @@ class BulkImportQueue:
             app_info = fetch_app_info_fast(app_id) or {}
             game_name = str((app_info.get("common", {}) or {}).get("name") or "")
             if not game_name:
-                from sff.network.http_utils import get_game_name
-                game_name = str(get_game_name(app_id) or "")
+                game_name = lookup_game_name_fast(app_id, app_info)
         except Exception:
-            game_name = ""
+            game_name = f"App {app_id}"
 
         from sff.core.storage.vdf import ensure_library_has_app, pick_steam_library
         lib_path = pick_steam_library(
@@ -565,11 +596,33 @@ class BulkImportQueue:
                 failing_step="library",
             )
 
-        result = FileResult(path=item.path, app_id=app_id, ok=True)
+        result = FileResult(path=item.path, app_id=app_id, game_name=game_name, ok=True)
 
         # All registration helpers are imported from the existing modules
         # so the single-file path and the bulk path stay byte-identical.
         from sff.lua.writer import ACFWriter, ConfigVDFWriter
+
+        # Write the canonical .lua first (never copy a .zip/.rar archive into
+        # stplug-in as <appid>.lua — the old Windows path did that and Steam
+        # got binary garbage instead of Lua).
+        try:
+            from sff.lua.installed import saved_lua_dir
+            saved_root = saved_lua_dir()
+        except Exception:
+            saved_root = Path.cwd() / "saved_lua"
+        saved_root.mkdir(parents=True, exist_ok=True)
+        contents = getattr(parsed, "contents", "") or ""
+        saved_lua_file = saved_root / f"{app_id}.lua"
+        if not contents:
+            return FileResult(
+                path=item.path,
+                app_id=app_id,
+                game_name=game_name,
+                ok=False,
+                reason="Lua contents were empty after parsing",
+                failing_step="saved_lua",
+            )
+        saved_lua_file.write_text(contents, encoding="utf-8")
 
         if sys.platform == "win32":
             from sff.steam_tools_compat import install_lua_to_steam
@@ -577,7 +630,7 @@ class BulkImportQueue:
 
             self._emit_progress(item, "Installing Lua to Steam")
             try:
-                install_lua_to_steam(steam_path, app_id, item.path)
+                install_lua_to_steam(steam_path, app_id, saved_lua_file)
             except Exception as exc:
                 logger.warning("install_lua_to_steam failed: %s", exc)
                 result.ok = False
@@ -607,8 +660,8 @@ class BulkImportQueue:
                     result.reason = str(exc)
                     return result
         else:
-            # Linux: never call install_lua_to_steam (LumaCore is Windows-only).
-            self._emit_progress(item, "Registering app ID with SLSSteam")
+            # Linux: SLSsteam consumes config.yaml (LumaCore is Windows-only).
+            self._emit_progress(item, "Registering app ID with SLSsteam")
             try:
                 from sff.linux.slssteam import ensure_slssteam_registration
                 ok_sls = ensure_slssteam_registration(steam_path, parsed, ui=self._ui)
@@ -635,22 +688,11 @@ class BulkImportQueue:
                 result.reason = str(exc)
                 return result
 
-        # Keep a copy of the Lua in saved_lua so the library recognizes the game
-        # as SteaMidra-managed and recent Lua functions work.
         try:
-            from sff.core.utils import root_folder
-            saved_root = Path.cwd() / "saved_lua"
-            saved_root.mkdir(parents=True, exist_ok=True)
-            contents = getattr(parsed, "contents", "") or ""
-            if contents:
-                (saved_root / f"{app_id}.lua").write_text(contents, encoding="utf-8")
-            try:
-                from sff.recent_files import get_recent_files_manager
-                get_recent_files_manager().add(item.path)
-            except Exception:
-                pass
+            from sff.recent_files import get_recent_files_manager
+            get_recent_files_manager().add(item.path)
         except Exception:
-            logger.debug("saved_lua backup failed", exc_info=True)
+            pass
 
         # Linux: fetch the actual game depots through the native CDN
         # downloader / DDMod so a local-Lua import is really installed, not
@@ -842,6 +884,8 @@ class BulkImportQueue:
             payload["app_id"] = item.manifest_depot_id
         if result is not None:
             payload["ok"] = bool(result.ok)
+            if result.game_name:
+                payload["game_name"] = result.game_name
             if result.reason:
                 payload["reason"] = result.reason
             if result.failing_step:
@@ -883,7 +927,7 @@ class BulkImportQueue:
                 if not p.is_file():
                     continue
                 ext = p.suffix.lower()
-                if ext in (".lua", ".zip", ".manifest"):
+                if ext in (".lua", ".zip", ".rar", ".7z", ".manifest"):
                     collected.append(p)
         except Exception as exc:
             logger.warning("folder scan failed for %s: %s", folder, exc)

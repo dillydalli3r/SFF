@@ -76,19 +76,51 @@ _ADDAPPID_LINE_REGEX = re.compile(
 )
 
 
-def _pick_main_app_id(contents: str, manifest_ids: set[str]) -> str | None:
+def _app_id_hints(path, app_id_hint=None) -> list[str]:
+    """Return plausible filename-based App ID hints, most specific first."""
+    hints: list[str] = []
+    if app_id_hint is not None:
+        raw = str(app_id_hint).strip()
+        if raw.isdigit():
+            hints.append(raw)
+        else:
+            m = re.match(r"^(\d+)", raw)
+            if m:
+                hints.append(m.group(1))
+    try:
+        from pathlib import Path as _P
+        if isinstance(path, (str, _P)):
+            stem = _P(path).stem.strip()
+            if stem.isdigit():
+                hints.append(stem)
+            else:
+                # Drop-temp names look like 3948120__1.zip; keep the leading
+                # numeric app id when the filename starts with one.
+                m = re.match(r"^(\d+)(?=$|[^0-9])", stem)
+                if m:
+                    hints.append(m.group(1))
+    except Exception:
+        pass
+    # Preserve order, drop duplicates.
+    return list(dict.fromkeys(h for h in hints if h))
+
+
+def _pick_main_app_id(contents: str, manifest_ids: set[str], app_id_hints=None) -> str | None:
     """Pick the real base app ID from a Lua script.
 
-    Many generated Lua files put a keyless depot/helper line first and the
-    actual game app last, e.g.:
-        addappid(5279842, 0, "key")
-        setManifestid(5279842, "...")
+    Many generated Lua files put keyed depots first, then one or more keyless
+    addappid lines for the game + DLC/soundtrack apps, e.g.:
+        addappid(3948121, 0, "key")
         ...
-        addappid(5279840)
+        addappid(3948120)   -- main game
+        addappid(4428640)   -- DLC
+        addappid(4517590)   -- soundtrack
+
     Older Hubcap files put the main app first with a ``-- MAIN APPLICATION``
     comment and give depots their own ``setManifestid`` entries. Prefer the
-    explicit marker / non-depot id, then the unique unkeyed id, then fall back
-    to the first addappid line.
+    filename/archive hint when it matches a non-depot ID, then explicit
+    markers, then the unique or first keyless non-depot ID, then fall back to
+    the first addappid line.
     """
     entries = []
     prev_comment = ""
@@ -101,7 +133,6 @@ def _pick_main_app_id(contents: str, manifest_ids: set[str]) -> str | None:
             continue
         m = _ADDAPPID_LINE_REGEX.match(raw_line)
         if not m:
-            # Keep comment context only for adjacent comments.
             if not line.startswith("--"):
                 prev_comment = ""
             continue
@@ -122,6 +153,18 @@ def _pick_main_app_id(contents: str, manifest_ids: set[str]) -> str | None:
     if not entries:
         return None
 
+    all_ids = {e["id"] for e in entries}
+    depot_ids = set(manifest_ids)
+    depot_ids.update(e["id"] for e in entries if e["has_key"])
+    non_depot = list(dict.fromkeys(e["id"] for e in entries if e["id"] not in depot_ids))
+
+    # 0) Filename / archive member hint. Naming the archive or lua file after
+    # the game's App ID is the convention used by every common Lua pack.
+    for hint in (app_id_hints or []):
+        hint = str(hint).strip()
+        if hint in all_ids and hint not in depot_ids:
+            return hint
+
     # 1) Explicitly labelled main application comment.
     for e in entries:
         ctx = f"{e['prev']} {e['inline']}".lower()
@@ -129,39 +172,48 @@ def _pick_main_app_id(contents: str, manifest_ids: set[str]) -> str | None:
             return e["id"]
 
     # 2) The one addappid ID that is not a manifest/depot entry.
-    non_manifest = list(dict.fromkeys(
-        e["id"] for e in entries if e["id"] not in manifest_ids
-    ))
-    if len(non_manifest) == 1:
-        return non_manifest[0]
+    if len(non_depot) == 1:
+        return non_depot[0]
 
     # 3) Inline game-name comment (Hubcap writes "-- <Game Name>" on the main
     #    app and "-- Depot ..." on depots).
     labelled = []
     for e in entries:
         c = e["inline"].strip().lower()
-        if c and "depot" not in c and "dlc" not in c:
+        if c and "depot" not in c and "dlc" not in c and "soundtrack" not in c:
             labelled.append(e["id"])
     labelled = list(dict.fromkeys(labelled))
     if len(labelled) == 1:
         return labelled[0]
 
-    # 4) A keyless addappid line is usually the free/base app.
-    unkeyed = list(dict.fromkeys(e["id"] for e in entries if not e["has_key"]))
-    if len(unkeyed) == 1:
-        return unkeyed[0]
+    # 4) A keyless addappid line is usually the free/base app. When a pack
+    #    also lists keyless DLC/OST App IDs, the game's own ID is normally
+    #    the first one and matches the archive filename hint above.
+    unkeyed_non_depot = list(dict.fromkeys(
+        e["id"] for e in entries if not e["has_key"] and e["id"] not in depot_ids
+    ))
+    if unkeyed_non_depot:
+        return unkeyed_non_depot[0]
 
-    return entries[0]["id"]
+    if non_depot:
+        return non_depot[0]
 
+    # Last resort: first non-manifest entry, then first addappid line.
+    first_non_manifest = next((e["id"] for e in entries if e["id"] not in manifest_ids), None)
+    return first_non_manifest or entries[0]["id"]
 
-def parse_lua_contents(contents, path):
+def parse_lua_contents(contents, path, app_id_hint=None):
     """
     Parse Lua contents into LuaParsedInfo without prompts.
     Returns None if parsing fails (no app ID or no decryption keys).
+
+    ``app_id_hint`` may carry the archive member name (e.g. 3948120.lua) when
+    ``path`` itself is a renamed/temp-staged archive.
     """
     manifest_overrides = dict(_SETMANIFESTID_REGEX.findall(contents))
     manifest_ids = set(manifest_overrides.keys())
-    app_id = _pick_main_app_id(contents, manifest_ids)
+    hints = _app_id_hints(path, app_id_hint)
+    app_id = _pick_main_app_id(contents, manifest_ids, hints)
     if not app_id:
         return None
     ids_with_no_key = _DEPOT_NO_KEY_REGEX.findall(contents)
@@ -169,8 +221,10 @@ def parse_lua_contents(contents, path):
     if not depot_dec_key:
         return None
     depot_pairs = [DepotKeyPair(*x) for x in depot_dec_key]
+    seen_depots = {str(pair.depot_id) for pair in depot_pairs}
     depot_pairs.extend([
-        DepotKeyPair(x, "") for x in ids_with_no_key if str(x) != str(app_id)
+        DepotKeyPair(x, "") for x in ids_with_no_key
+        if str(x) != str(app_id) and str(x) not in seen_depots
     ])
     token_overrides = dict(_ADDTOKEN_REGEX.findall(contents))
     return LuaParsedInfo(path, contents, app_id, depot_pairs, manifest_overrides, token_overrides)

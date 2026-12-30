@@ -349,6 +349,7 @@ window.App = (function() {
         switch(pageId) {
             case 'store': return window.Store;
             case 'library': return window.Library;
+            case 'luas': return window.LuaManager;
             case 'downloads': return window.Downloads;
             case 'fixgame': return window.FixGame;
             case 'tools': return window.Tools;
@@ -398,6 +399,7 @@ window.App = (function() {
                     break;
                 case 'store': Store.onPageEnter(); break;
                 case 'library': Library.onPageEnter(); break;
+                case 'luas': if (window.LuaManager) LuaManager.onPageEnter(); break;
                 case 'downloads': Downloads.onPageEnter(); break;
                 case 'fixgame': FixGame.onPageEnter(); break;
                 case 'cloudsaves': CloudSaves.onPageEnter(); break;
@@ -2245,6 +2247,10 @@ window.App = (function() {
     }
 
     function _handleHomeAction(action) {
+        if (action === 'open_lua_manager') {
+            navigateTo('luas');
+            return;
+        }
         // Show game-picker dialog before running update_manifests
         if (action === 'update_manifests') {
             var listEl = document.getElementById('um-game-list');
@@ -2410,7 +2416,7 @@ window.App = (function() {
             'download_games', 'download_manifests', 'recent_lua', 'update_manifests',
             'mute_toggle', 'remove_game', 'context_menu', 'applist_menu',
             'check_updates', 'scan_library', 'analytics', 'auto_lc_setup', 'lc_online_fix',
-            'steam_updates', 'let_updates', 'fix_slssteam_hash'
+            'steam_updates', 'let_updates', 'fix_slssteam_hash', 'open_lua_manager'
         ];
         // Outside-Steam game action
         if (_outsideMode && nonGameActions.indexOf(action) === -1) {

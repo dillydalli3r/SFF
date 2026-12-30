@@ -1822,3 +1822,132 @@ body.platform-win32 .platform-linux { display: none; }
 .bulk-result-ok { color: #4ade80; }
 .bulk-result-fail { color: #f87171; }
 .bulk-result-skipped { color: #f0c040; opacity: 0.85; }
+
+
+/* ── Lua Manager page ───────────────────────────────────────────── */
+.lua-manager-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+    gap: 16px;
+    align-items: start;
+}
+
+@media (max-width: 1050px) {
+    .lua-manager-grid { grid-template-columns: 1fr; }
+}
+
+.lua-card {
+    background: var(--card-bg, rgba(255,255,255,0.04));
+    border: 1px solid var(--border, rgba(255,255,255,0.12));
+    border-radius: 12px;
+    padding: 16px;
+}
+
+.lua-card-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-bottom: 10px;
+}
+
+.lua-card-head .section-title { margin: 0 0 4px 0; }
+
+.lua-card-sub {
+    margin: 0;
+    font-size: 12px;
+    opacity: 0.7;
+    line-height: 1.45;
+}
+
+.lua-import-buttons,
+.lua-list-controls {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    flex-wrap: wrap;
+}
+
+.lua-search-input {
+    padding: 6px 10px;
+    border: 1px solid var(--border, rgba(255,255,255,0.16));
+    border-radius: 6px;
+    background: var(--bg, rgba(0,0,0,0.2));
+    color: var(--text, var(--fg));
+    font-size: 12px;
+    min-width: 160px;
+}
+
+.lua-card .bulk-drop-zone { margin-top: 4px; }
+
+.bulk-drop-zone .bulk-drop-zone-sub {
+    display: block;
+    margin-top: 4px;
+    font-size: 11px;
+    opacity: 0.6;
+}
+
+.lua-managed-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-height: 560px;
+    overflow-y: auto;
+    padding-right: 2px;
+}
+
+.lua-loading {
+    font-size: 12px;
+    opacity: 0.65;
+    padding: 12px 4px;
+}
+
+.lua-managed-item {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 11px 12px;
+    border: 1px solid var(--border, rgba(255,255,255,0.1));
+    border-radius: 9px;
+    background: var(--surface2, rgba(255,255,255,0.03));
+}
+
+.lua-item-main { min-width: 0; flex: 1; }
+.lua-item-title { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.lua-item-id { font-size: 11px; font-weight: 400; opacity: 0.55; margin-left: 4px; }
+.lua-item-meta { font-size: 11px; opacity: 0.72; margin-top: 3px; }
+.lua-item-path {
+    font-size: 10px;
+    opacity: 0.48;
+    margin-top: 4px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.lua-item-side { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; flex-shrink: 0; }
+.lua-item-badges { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
+.lua-item-actions { display: flex; gap: 6px; }
+
+.lua-badge {
+    font-size: 10px;
+    line-height: 1;
+    padding: 4px 6px;
+    border-radius: 999px;
+    border: 1px solid var(--border, rgba(255,255,255,0.16));
+    background: rgba(255,255,255,0.05);
+    opacity: 0.85;
+    white-space: nowrap;
+}
+.lua-badge-saved { color: #93c5fd; border-color: rgba(147,197,253,0.35); }
+.lua-badge-stplug { color: #c4b5fd; border-color: rgba(196,181,253,0.35); }
+.lua-badge-sls { color: #86efac; border-color: rgba(134,239,172,0.35); }
+.lua-badge-acf { color: #fde68a; border-color: rgba(253,230,138,0.35); }
+.lua-badge-installed { color: #4ade80; border-color: rgba(74,222,128,0.35); }
+.lua-badge-warn { color: #fca5a5; border-color: rgba(252,165,165,0.4); }
+
+@media (max-width: 720px) {
+    .lua-managed-item { flex-direction: column; }
+    .lua-item-side { align-items: flex-start; }
+    .lua-item-badges { justify-content: flex-start; }
+}

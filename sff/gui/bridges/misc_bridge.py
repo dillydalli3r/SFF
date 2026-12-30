@@ -1890,14 +1890,28 @@ def _bridge_open_file_dialog(bridge):
     return path or ""
 
 def _bridge_open_archive_dialog(bridge):
-    """Opens a file picker for ZIP/RAR/7z archives. Returns selected file path."""
+    """Opens a file picker for Lua/archive files. Returns selected file path."""
     path, _ = QFileDialog.getOpenFileName(
         bridge.parent(),
-        "Select Archive",
+        "Select Lua / Archive",
         "",
-        "Archives (*.zip *.rar *.7z);;All Files (*)",
+        "Lua / Archive Files (*.lua *.zip *.rar *.7z *.manifest);;All Files (*)",
     )
     return path or ""
+
+
+def _bridge_open_lua_files_dialog(bridge):
+    """Open a multi-select picker for .lua / archive / .manifest files.
+
+    Returns a JSON list of absolute paths (empty list on cancel).
+    """
+    paths, _ = QFileDialog.getOpenFileNames(
+        bridge.parent(),
+        "Import Lua / Archive Files",
+        "",
+        "Lua / Archive Files (*.lua *.zip *.rar *.7z *.manifest);;All Files (*)",
+    )
+    return json.dumps([str(p) for p in (paths or [])])
 
 def _bridge_open_exe_file_dialog(bridge):
     """Opens a file picker for executables. Returns selected file path."""
@@ -2590,71 +2604,33 @@ def _bridge_refresh_library(bridge):
 
 def _bridge_delete_game(bridge, app_id, game_path, mode):
     """Remove a game from the library and optionally delete its files.
-    mode='applist' removes the stplug-in Lua only.
-    mode='full' also deletes the ACF manifest and the game folder from disk.
+
+    mode='applist' removes the Lua + SLSsteam/LumaCore registration, config
+    keys, manifests and ACF/library entry; game files stay on disk.
+    mode='full' also deletes the ACF and the game folder from disk.
     """
     def _do():
-        import shutil
-        app_id_int = int(app_id) if str(app_id).isdigit() else None
-        if app_id_int is None:
-            return (False, "Invalid App ID")
-
-        # Lua deletion is the primary remove step in both modes. When
-        # LumaCore is loaded, its DirWatch fires on the .lua delete
-        # and emits CAppOverview_Change so Steam's library updates
-        # live, no restart needed. If LumaCore isn't loaded yet the
-        # user has to restart Steam for the game to disappear from
-        # the library, which is what bit Svph (delete returned OK
-        # but the game stayed in Steam's UI).
-        lua_removed = False
-        if bridge._steam_path:
+        try:
+            from sff.lua.installed import remove_managed_lua
+            if not bridge._steam_path:
+                return (False, "No Steam path configured")
+            target_mode = "full" if str(mode) == "full" else "library"
+            result = remove_managed_lua(
+                bridge._steam_path,
+                str(app_id),
+                mode=target_mode,
+                game_path=game_path or "",
+            )
             try:
-                from sff.steam_tools_compat import remove_lua_from_steam
-                remove_lua_from_steam(bridge._steam_path, app_id_int)
-                lua_removed = True
-            except Exception as e:
-                logger.warning("delete_game: stplug-in Lua removal failed: %s", e)
-            # Also remove from saved_lua/ cache
-            try:
-                saved_path = Path.cwd() / "saved_lua" / f"{app_id_int}.lua"
-                if saved_path.exists():
-                    saved_path.unlink()
-                    logger.info("delete_game: removed saved_lua cache %s", saved_path)
+                bridge._installed_games_cache = None
             except Exception:
                 pass
-
-        if mode != "full":
-            if lua_removed:
-                return (True, "Removed from library. If the game still shows in Steam, restart Steam (or run Auto LC Setup if you haven't yet).")
-            return (True, "Removed from library")
-
-        # mode='full' also wipes the ACF manifest + the game folder.
-        files_deleted = False
-
-        if bridge._steam_path:
-            try:
-                from sff.core.storage.vdf import get_steam_libs
-                for lib in get_steam_libs(bridge._steam_path):
-                    acf = lib / "steamapps" / f"appmanifest_{app_id_int}.acf"
-                    if acf.exists():
-                        acf.unlink()
-                        files_deleted = True
-                        break
-            except Exception as e:
-                logger.warning("delete_game: ACF removal failed: %s", e)
-
-        if game_path:
-            p = Path(game_path)
-            if p.exists() and p.is_dir():
-                try:
-                    shutil.rmtree(p, ignore_errors=False)
-                    files_deleted = True
-                except Exception as e:
-                    logger.warning("delete_game: folder removal failed: %s", e)
-
-        if files_deleted:
-            return (True, "Game removed and deleted from disk. Restart Steam if it still shows in the library.")
-        return (True, "Removed from library (game folder not found or already gone). Restart Steam if it still shows in the library.")
+            if isinstance(result, dict):
+                return (bool(result.get("ok")), result.get("message") or result.get("error") or "Removed")
+            return (False, "Delete failed")
+        except Exception as exc:
+            logger.exception("delete_game failed: %s", exc)
+            return (False, str(exc))
 
     def _on_done(result):
         if isinstance(result, tuple):
@@ -2664,6 +2640,90 @@ def _bridge_delete_game(bridge, app_id, game_path, mode):
             bridge._emit_task_result("delete_game", False, "Delete failed", app_id=app_id)
 
     bridge._run_async(_do, on_done=_on_done)
+
+
+def _bridge_list_managed_luas(bridge):
+    """Return JSON list of imported / managed Lua entries for the UI."""
+    try:
+        from sff.lua.installed import list_managed_luas
+        items = list_managed_luas(bridge._steam_path)
+        return json.dumps({
+            "ok": True,
+            "items": items,
+            "count": len(items),
+            "steam_path": str(bridge._steam_path or ""),
+        })
+    except Exception as exc:
+        logger.exception("list_managed_luas failed: %s", exc)
+        return json.dumps({"ok": False, "error": str(exc), "items": []})
+
+
+def _bridge_remove_managed_lua(bridge, app_id, mode="library", game_path=""):
+    """Async removal of an imported Lua (and optional game files)."""
+    def _do():
+        try:
+            from sff.lua.installed import remove_managed_lua
+            if not bridge._steam_path:
+                return {"ok": False, "error": "No Steam path configured", "app_id": str(app_id)}
+            result = remove_managed_lua(
+                bridge._steam_path,
+                str(app_id),
+                mode=mode or "library",
+                game_path=game_path or "",
+            )
+            try:
+                bridge._installed_games_cache = None
+            except Exception:
+                pass
+            return result
+        except Exception as exc:
+            logger.exception("remove_managed_lua failed: %s", exc)
+            return {"ok": False, "error": str(exc), "app_id": str(app_id)}
+
+    def _on_done(result):
+        if not isinstance(result, dict):
+            result = {"ok": False, "error": "Removal failed", "app_id": str(app_id)}
+        bridge._emit_task_result(
+            "remove_managed_lua",
+            bool(result.get("ok")),
+            result.get("message") or result.get("error") or "",
+            app_id=str(app_id),
+            mode=result.get("mode", mode),
+            result=result,
+        )
+
+    bridge._run_async(_do, on_done=_on_done)
+
+
+def _bridge_reapply_managed_lua(bridge, app_id):
+    """Async re-registration of an existing saved/imported Lua."""
+    def _do():
+        try:
+            from sff.lua.installed import reapply_managed_lua
+            if not bridge._steam_path:
+                return {"ok": False, "error": "No Steam path configured", "app_id": str(app_id)}
+            result = reapply_managed_lua(bridge._steam_path, str(app_id))
+            try:
+                bridge._installed_games_cache = None
+            except Exception:
+                pass
+            return result
+        except Exception as exc:
+            logger.exception("reapply_managed_lua failed: %s", exc)
+            return {"ok": False, "error": str(exc), "app_id": str(app_id)}
+
+    def _on_done(result):
+        if not isinstance(result, dict):
+            result = {"ok": False, "error": "Re-apply failed", "app_id": str(app_id)}
+        bridge._emit_task_result(
+            "reapply_managed_lua",
+            bool(result.get("ok")),
+            result.get("message") or result.get("error") or "",
+            app_id=str(app_id),
+        )
+
+    bridge._run_async(_do, on_done=_on_done)
+
 
 # ── Google Drive auth ─────────────────────────────────────────
 

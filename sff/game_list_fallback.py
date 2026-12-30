@@ -414,6 +414,17 @@ def get_game_info(app_id: int) -> dict:
     return _games_cache.get(str(app_id), {})
 
 
+def get_app_name_cached(app_id: int | str) -> str:
+    """Return a game name from disk cache only. Never performs network I/O."""
+    ensure_loaded_cached()
+    appid_str = str(app_id)
+    info = _games_cache.get(appid_str, {})
+    name = info.get("name", "") if isinstance(info, dict) else ""
+    if name:
+        return str(name)
+    return str(_name_cache.get(appid_str, "") or "")
+
+
 def get_app_name(app_id: int | str) -> str:
     ensure_loaded()
     appid_str = str(app_id)

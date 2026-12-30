@@ -83,39 +83,61 @@ class SLSManager(AppInjectionManager):
     def add_ids(
         self, data: Union[int, list[int], LuaParsedInfo], skip_check: bool = False
     ):
+        """Register AppIDs with SLSsteam (fast, no Steam CM login).
+
+        Lua imports used to call ``create_provider_for_current_thread()``
+        several times here with a 35s quick timeout each. Registration now
+        only does local file I/O plus an optional short-timeout metadata/cache
+        lookup so importing a lua finishes immediately.
+        """
         from sff.linux.yaml_config import add_additional_app, add_dlc_data
+        parsed = None
+        dlc_specs: list[tuple[str, str, str]] = []  # (parent, dlc_id, name)
+
         if isinstance(data, int):
             data = [data]
         elif isinstance(data, LuaParsedInfo):
-            ids = [int(data.app_id)]
-            # Also add DLC app IDs from the lua so they show in Steam properties
+            parsed = data
+            app_id = str(data.app_id)
+            ids: list[int] = []
+            if app_id.isdigit():
+                ids.append(int(app_id))
+
+            # Keyless addappid lines in packs are usually DLC / OST App IDs
+            # (e.g. 4428640, 4517590). Register them as AdditionalApps and
+            # DlcData children so they show up without needing Steam CM.
+            for pair in getattr(data, "depots", []) or []:
+                try:
+                    depot_id = str(getattr(pair, "depot_id", "") or "")
+                    key = str(getattr(pair, "decryption_key", "") or "")
+                except Exception:
+                    continue
+                if depot_id.isdigit() and depot_id != app_id and not key:
+                    if int(depot_id) not in ids:
+                        ids.append(int(depot_id))
+                    dlc_specs.append((app_id, depot_id, ""))
+
+            # Optional fast metadata (persistent cache / short HTTP timeout)
+            # to catch DLC appids that are not listed as keyless lines.
             try:
-                from sff.network.steam_client import create_provider_for_current_thread
-                provider = create_provider_for_current_thread()
-                app_info = provider.get_single_app_info(int(data.app_id), quick=True)
-                depots = app_info.get("depots", {})
-                if isinstance(depots, dict):
-                    for depot_id, depot_meta in depots.items():
+                from sff.lua.metadata import fetch_app_info_fast
+                app_info = fetch_app_info_fast(app_id, timeout=2.0) or {}
+                depots_meta = app_info.get("depots", {}) if isinstance(app_info, dict) else {}
+                if isinstance(depots_meta, dict):
+                    for _did, depot_meta in depots_meta.items():
                         if not isinstance(depot_meta, dict):
                             continue
                         dlcappid = depot_meta.get("dlcappid")
-                        if dlcappid:
-                            dlc_id = int(dlcappid)
-                            if dlc_id not in ids:
-                                ids.append(dlc_id)
-                            # Register DLC relationship in DlcData
-                            dlc_name = ""
-                            try:
-                                dlc_info = provider.get_single_app_info(dlc_id)
-                                dlc_name = (dlc_info.get("common") or {}).get("name", "")
-                            except Exception:
-                                pass
-                            if not dlc_name:
-                                dlc_name = depot_meta.get("name", "") or (app_info.get("common") or {}).get("name", "")
-                            add_dlc_data(self.sls_config_path, str(data.app_id), str(dlc_id), dlc_name)
+                        if str(dlcappid or "").isdigit():
+                            dlc_id = str(dlcappid)
+                            if dlc_id != app_id and int(dlc_id) not in ids:
+                                ids.append(int(dlc_id))
+                            dlc_name = str(depot_meta.get("name") or "")
+                            dlc_specs.append((app_id, dlc_id, dlc_name))
             except Exception as e:
-                logger.debug("add_ids: DLC lookup failed for %s: %s", data.app_id, e)
+                logger.debug("add_ids: fast DLC metadata unavailable for %s: %s", data.app_id, e)
             data = ids
+
         changes = 0
         for new_app_id in data:
             added = add_additional_app(self.sls_config_path, str(new_app_id))
@@ -124,22 +146,20 @@ class SLSManager(AppInjectionManager):
                 changes += 1
             else:
                 print(f"{new_app_id} already in SLSSteam config.")
-            # Try to register DlcData for this ID if it's a DLC
+
+        # Write DlcData relationships after the app list. add_dlc_data is
+        # idempotent and purely local, so this is effectively instant.
+        seen_dlc: set[tuple[str, str]] = set()
+        for parent, dlc_id, dlc_name in dlc_specs:
+            key = (str(parent), str(dlc_id))
+            if key in seen_dlc:
+                continue
+            seen_dlc.add(key)
             try:
-                from sff.network.steam_client import create_provider_for_current_thread
-                _provider = create_provider_for_current_thread()
-                _info = _provider.get_single_app_info(int(new_app_id), quick=True)
-                _depots = _info.get("depots", {})
-                if isinstance(_depots, dict):
-                    for _did, _dmeta in _depots.items():
-                        if isinstance(_dmeta, dict) and _dmeta.get("dlcappid") == str(new_app_id):
-                            _parent = _dmeta.get("depotfromapp")
-                            if _parent:
-                                _dlc_name = (_info.get("common") or {}).get("name", "")
-                                add_dlc_data(self.sls_config_path, str(_parent), str(new_app_id), _dlc_name)
-                            break
-            except Exception:
-                pass
+                add_dlc_data(self.sls_config_path, key[0], key[1], dlc_name)
+            except Exception as exc:
+                logger.debug("add_ids: add_dlc_data failed for %s/%s: %s", key[0], key[1], exc)
+        return changes
 
     def _dlc_check_via_store(self, base_id):
         """DLC check using Steam Store API only (no Steam client login). Fallback when Steam API fails."""

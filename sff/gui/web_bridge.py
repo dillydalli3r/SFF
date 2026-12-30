@@ -108,6 +108,9 @@ from sff.gui.bridges.misc_bridge import (
     _bridge_clear_custom_background,
     _bridge_copy_to_clipboard,
     _bridge_delete_game,
+    _bridge_list_managed_luas,
+    _bridge_remove_managed_lua,
+    _bridge_reapply_managed_lua,
     _bridge_dlc_check_get_list,
     _bridge_dump_achievement_diagnostic,
     _bridge_enqueue_dropped_blobs,
@@ -157,6 +160,7 @@ from sff.gui.bridges.misc_bridge import (
     _bridge_open_folder_scan,
     _bridge_open_log_window,
     _bridge_open_lua_file_dialog,
+    _bridge_open_lua_files_dialog,
     _bridge_open_manifest_folder_dialog,
     _bridge_open_url,
     _bridge_provider_contribute_preview,
@@ -681,6 +685,14 @@ class WebBridge(QObject):
     def _emit_task_result(self, task_name, success, message="", **extra):
         data = {"task": task_name, "success": success, "message": message}
         data.update(extra)
+        if task_name in (
+            "import_local_lua", "download_fastest", "download_ddmod",
+            "remove_managed_lua", "reapply_managed_lua", "delete_game",
+        ):
+            try:
+                self._installed_games_cache = None
+            except Exception:
+                pass
         self.task_finished.emit(json.dumps(data))
         # Download queue bookkeeping: downloads started by the queue
         # advance the FIFO when they finish (or fail).
@@ -887,7 +899,6 @@ class WebBridge(QObject):
             from sff.steam_tools_compat import install_lua_to_steam
             from sff.lua.writer import ACFWriter, ConfigVDFWriter
             from sff.core.storage.vdf import ensure_library_has_app
-            from sff.zip import read_lua_from_zip
 
             steam_path = self._steam_path
             lua_file = _Path(lua_path) if lua_path else None
@@ -907,9 +918,13 @@ class WebBridge(QObject):
             }))
 
             lua_install_file = lua_file
+            lua_hint = lua_file.stem
             if lua_file.suffix.lower() in (".zip", ".rar", ".7z"):
                 _dc = (steam_path / "depotcache") if steam_path else None
-                lua_text = read_lua_from_zip(lua_file, decode=True, depotcache=_dc)
+                from sff.zip import read_lua_bundle_from_archive
+                lua_text, lua_hint = read_lua_bundle_from_archive(
+                    lua_file, decode=True, depotcache=_dc
+                )
                 if not lua_text:
                     self.download_progress.emit(json.dumps({
                         "app_id": app_id, "status": "Error: Could not find .lua file inside archive", "progress": 0
@@ -917,7 +932,7 @@ class WebBridge(QObject):
                     return False
             else:
                 lua_text = lua_file.read_text(encoding="utf-8", errors="replace")
-            parsed = parse_lua_contents(lua_text, lua_file)
+            parsed = parse_lua_contents(lua_text, lua_file, app_id_hint=lua_hint)
             if not parsed:
                 self.download_progress.emit(json.dumps({
                     "app_id": app_id, "status": "Error: Failed to parse Lua", "progress": 0
@@ -936,18 +951,13 @@ class WebBridge(QObject):
                         pass
             except Exception:
                 pass
-            app_info = {}
             try:
-                from sff.gui.bulk_import import fetch_app_info_fast
+                from sff.lua.metadata import fetch_app_info_fast, lookup_game_name
                 app_info = fetch_app_info_fast(actual_app_id) or {}
+                self_game_name = lookup_game_name(actual_app_id, app_info) or f"App {actual_app_id}"
             except Exception:
                 app_info = {}
-            try:
-                from sff.network.http_utils import get_game_name as _get_game_name
-                _game_name = str((app_info.get("common", {}) or {}).get("name") or _get_game_name(actual_app_id) or "")
-            except Exception:
-                _game_name = str((app_info.get("common", {}) or {}).get("name") or "")
-            self_game_name = _game_name
+                self_game_name = f"App {actual_app_id}"
             from sff.core.storage.vdf import pick_steam_library as _pick_lib
             dest = _pick_lib(
                 steam_path,
@@ -2299,23 +2309,21 @@ class WebBridge(QObject):
     def cancel_bulk_import(self):
         return _bridge_cancel_bulk_import(self)
     def _maybe_drain_queue(self, queue):
-        """Honor BULK_IMPORT_MODE: drain immediately when set to
-        `process_immediately` (the default), or wait for an explicit
-        `run_bulk_import` call when set to `collect_then_confirm`.
-        """
-        try:
-            from sff.core.storage.settings import get_setting
-            from sff.core.structs import Settings as _Settings
+        """Process queued imports automatically.
 
-            mode = get_setting(_Settings.BULK_IMPORT_MODE) or "process_immediately"
-        except Exception:
-            mode = "process_immediately"
-        if str(mode) == "process_immediately":
-            queue.drain()
+        Importing is meant to be hands-off: drop/select a Lua or archive and
+        it is parsed, registered and installed without a second confirm click.
+        ``run_bulk_import`` still exists for callers that explicitly queue.
+        """
+        queue.drain()
 
     def _emit_bulk_summary(self, source, summary):
         if summary is None:
             return
+        try:
+            self._installed_games_cache = None
+        except Exception:
+            pass
         try:
             payload = {
                 "task": "bulk_import",
@@ -2329,6 +2337,7 @@ class WebBridge(QObject):
                     {
                         "path": str(r.path),
                         "app_id": r.app_id or "",
+                        "game_name": r.game_name or "",
                         "ok": bool(r.ok),
                         "skipped": bool(r.skipped),
                         "reason": r.reason or "",
@@ -2340,6 +2349,22 @@ class WebBridge(QObject):
             self.task_finished.emit(json.dumps(payload))
         except Exception as exc:
             logger.debug("bulk summary emit failed: %s", exc)
+
+    @pyqtSlot(result=str)
+    def list_managed_luas(self):
+        return _bridge_list_managed_luas(self)
+
+    @pyqtSlot(str, str, str)
+    def remove_managed_lua(self, app_id, mode='library', game_path=''):
+        return _bridge_remove_managed_lua(self, app_id, mode, game_path)
+
+    @pyqtSlot(str)
+    def reapply_managed_lua(self, app_id):
+        return _bridge_reapply_managed_lua(self, app_id)
+
+    @pyqtSlot(result=str)
+    def open_lua_files_dialog(self):
+        return _bridge_open_lua_files_dialog(self)
 
     @pyqtSlot(result=str)
     def get_recent_lua_files(self):

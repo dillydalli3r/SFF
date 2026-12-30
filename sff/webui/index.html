@@ -31,6 +31,10 @@
                 <svg class="nav-icon" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 016.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 014 19.5v-15A2.5 2.5 0 016.5 2z"/></svg>
                 <span class="nav-label" data-i18n="Library">Library</span>
             </button>
+            <button class="nav-item" data-page="luas" data-tooltip="Import, manage and remove Lua files and archives">
+                <svg class="nav-icon" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/><polyline points="9 15 12 18 15 15"/><line x1="12" y1="10" x2="12" y2="18"/></svg>
+                <span class="nav-label">Lua Manager</span>
+            </button>
             <button class="nav-item" data-page="downloads" data-tooltip="Active downloads & history">
                 <svg class="nav-icon" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                 <span class="nav-label" data-i18n="Downloads">Downloads</span>
@@ -330,40 +334,6 @@ start YourGame-Shipping.exe</pre>
                 </div>
             </div>
 
-            <!-- A12: Bulk Import surface (Folder Scan + Drag-and-Drop) -->
-            <div class="section-group" id="bulk-import-section">
-                <h2 class="section-title" data-i18n="Bulk Import">Bulk Import</h2>
-                <div class="action-grid">
-                    <button class="action-card" id="bulk-import-folder" data-action="folder_scan" data-tooltip="Pick a folder; SteaMidra walks it recursively and imports every valid .lua / .manifest file in one batch.">
-                        <svg class="action-icon" viewBox="0 0 24 24"><path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z"/></svg>
-                        <span class="action-title" data-i18n="Choose Folder">Choose Folder</span>
-                        <span class="action-desc">Folder scan + bulk import</span>
-                    </button>
-                    <button class="action-card" id="bulk-import-archive" data-action="archive_scan" data-tooltip="Pick a .lua, .zip, .rar, .7z, or .manifest file and import it through the bulk queue.">
-                        <svg class="action-icon" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                        <span class="action-title">Select Manifest Archive</span>
-                        <span class="action-desc">Lua/archive import</span>
-                    </button>
-                </div>
-                <div id="drop-zone" class="bulk-drop-zone hidden" data-tooltip="Drag .lua, .zip, .rar, .7z, and .manifest files here to bulk import them">
-                    <span class="bulk-drop-zone-icon" aria-hidden="true">⤓</span>
-                    <span class="bulk-drop-zone-text">Drop .lua / archive / .manifest files here</span>
-                </div>
-                <div id="aggregate-progress" class="bulk-aggregate-progress hidden">
-                    <div class="bulk-aggregate-header">
-                        <span id="aggregate-progress-label">0 / 0</span>
-                        <button id="bulk-import-cancel" class="btn btn-sm btn-danger" data-i18n="Cancel">Cancel</button>
-                    </div>
-                    <div class="bulk-aggregate-track">
-                        <div id="aggregate-progress-fill" class="bulk-aggregate-fill" style="width: 0%"></div>
-                    </div>
-                </div>
-                <div id="results-panel" class="bulk-results-panel hidden">
-                    <h3 class="bulk-results-title" data-i18n="Results">Results</h3>
-                    <ul id="bulk-results-list" class="bulk-results-list"></ul>
-                </div>
-            </div>
-
             <div class="section-group">
                 <h2 class="section-title">Lua / Manifest Processing</h2>
                 <div class="action-grid">
@@ -381,6 +351,11 @@ start YourGame-Shipping.exe</pre>
                         <svg class="action-icon" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
                         <span class="action-title">Recent .lua Files</span>
                         <span class="action-desc">Open recently used files</span>
+                    </button>
+                    <button class="action-card" data-action="open_lua_manager" data-tooltip="Open the Lua Manager to import, re-apply and cleanly remove imported Lua files">
+                        <svg class="action-icon" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/><polyline points="9 15 12 18 15 15"/><line x1="12" y1="10" x2="12" y2="18"/></svg>
+                        <span class="action-title">Manage Luas</span>
+                        <span class="action-desc">Import, re-apply, remove</span>
                     </button>
                     <button class="action-card" data-action="update_manifests" data-tooltip="Re-download all manifests for games in your AppList to get the latest versions">
                         <svg class="action-icon" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 11-2.12-9.36L23 10"/></svg>
@@ -615,6 +590,67 @@ start YourGame-Shipping.exe</pre>
             <div id="library-empty" class="empty-state">
                 <span class="empty-icon"><svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 016.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 014 19.5v-15A2.5 2.5 0 016.5 2z"/></svg></span>
                 <p>No games found. Download games from the Store page.</p>
+            </div>
+        </section>
+
+        <!-- Page: Lua Manager -->
+        <section id="page-luas" class="page">
+            <div class="page-header">
+                <h1>Lua Manager</h1>
+                <p class="page-subtitle">Import, manage and remove .lua files and ZIP / RAR / 7z packs. Changes apply immediately — no Steam restart needed.</p>
+            </div>
+            <div class="lua-manager-grid">
+                <div class="lua-card" id="bulk-import-section">
+                    <div class="lua-card-head">
+                        <div>
+                            <h2 class="section-title">Import Lua / Archive</h2>
+                            <p class="lua-card-sub">Drop files or pick .lua, .zip, .rar, .7z or .manifest. The game App ID and name are detected automatically.</p>
+                        </div>
+                        <div class="lua-import-buttons">
+                            <button class="btn btn-primary" id="bulk-import-archive" data-action="archive_scan" data-tooltip="Pick one or more .lua, .zip, .rar, .7z or .manifest files and import them immediately">
+                                Import Files
+                            </button>
+                            <button class="btn" id="bulk-import-folder" data-action="folder_scan" data-tooltip="Scan a folder recursively and import every valid .lua / archive / .manifest file">
+                                Scan Folder
+                            </button>
+                        </div>
+                    </div>
+                    <div id="drop-zone" class="bulk-drop-zone" data-tooltip="Drag .lua, .zip, .rar, .7z and .manifest files here — they import automatically">
+                        <span class="bulk-drop-zone-icon" aria-hidden="true">⤓</span>
+                        <span class="bulk-drop-zone-text">Drop .lua / .zip / .rar / .7z / .manifest files here</span>
+                        <span class="bulk-drop-zone-sub">Imports automatically — no extra clicks</span>
+                    </div>
+                    <div id="aggregate-progress" class="bulk-aggregate-progress hidden">
+                        <div class="bulk-aggregate-header">
+                            <span id="aggregate-progress-label">0 / 0</span>
+                            <button id="bulk-import-cancel" class="btn btn-sm btn-danger">Cancel</button>
+                        </div>
+                        <div class="bulk-aggregate-track">
+                            <div id="aggregate-progress-fill" class="bulk-aggregate-fill" style="width: 0%"></div>
+                        </div>
+                    </div>
+                    <div id="results-panel" class="bulk-results-panel hidden">
+                        <h3 class="bulk-results-title">Results</h3>
+                        <ul id="bulk-results-list" class="bulk-results-list"></ul>
+                    </div>
+                </div>
+
+                <div class="lua-card lua-list-card">
+                    <div class="lua-card-head">
+                        <div>
+                            <h2 class="section-title">Imported Luas</h2>
+                            <p id="lua-managed-count" class="lua-card-sub">Loading...</p>
+                        </div>
+                        <div class="lua-list-controls">
+                            <input type="text" id="lua-managed-search" class="lua-search-input" placeholder="Search name or App ID..." autocomplete="off">
+                            <button id="lua-managed-refresh" class="btn btn-sm" data-tooltip="Rescan saved Lua files, Steam config and library entries">↻ Refresh</button>
+                        </div>
+                    </div>
+                    <div id="lua-managed-empty" class="empty-state small hidden">
+                        <p>No imported Luas yet. Drop a .lua or archive above to import one.</p>
+                    </div>
+                    <div id="lua-managed-list" class="lua-managed-list"></div>
+                </div>
             </div>
         </section>
 
@@ -2117,6 +2153,34 @@ start YourGame-Shipping.exe</pre>
          live, no Steam restart needed. The toast on download_fastest /
          download_ddmod success is enough. -->
 
+    <!-- Lua Remove Modal -->
+    <div id="lua-remove-modal" class="modal hidden">
+        <div class="modal-overlay"></div>
+        <div class="modal-content" style="max-width:480px;">
+            <div class="modal-header">
+                <h2>Remove Lua</h2>
+                <button class="modal-close" id="lua-remove-cancel">&times;</button>
+            </div>
+            <div class="modal-body">
+                <p style="margin-bottom:14px;opacity:0.9;">How do you want to remove <strong id="lua-remove-name"></strong>?</p>
+                <div style="display:flex;flex-direction:column;gap:10px;">
+                    <button id="lua-remove-steam" class="btn btn-primary" style="text-align:left;padding:12px 16px;">
+                        <strong>Remove from Steam</strong>
+                        <span style="display:block;font-size:12px;opacity:0.75;margin-top:3px;">Deletes the Lua, Steam/SLSsteam registration, depot keys, manifests and ACF. Game files stay on disk.</span>
+                    </button>
+                    <button id="lua-remove-full" class="btn btn-danger" style="text-align:left;padding:12px 16px;">
+                        <strong>Delete game files too</strong>
+                        <span style="display:block;font-size:12px;opacity:0.75;margin-top:3px;">Permanently deletes everything above plus the game folder from disk. This cannot be undone.</span>
+                    </button>
+                </div>
+                <p style="font-size:12px;opacity:0.65;margin-top:12px;">Changes apply to running Steam immediately — no restart required.</p>
+            </div>
+            <div class="modal-footer">
+                <button class="btn modal-cancel" id="lua-remove-cancel-footer">Cancel</button>
+            </div>
+        </div>
+    </div>
+
     <!-- Library Delete Modal -->
     <div id="library-delete-modal" class="modal hidden">
         <div class="modal-overlay"></div>
@@ -2130,11 +2194,11 @@ start YourGame-Shipping.exe</pre>
                 <div style="display:flex;flex-direction:column;gap:10px;">
                     <button id="library-delete-applist" class="btn btn-primary" style="text-align:left;padding:12px 16px;">
                         <strong>Remove from library</strong>
-                        <span style="display:block;font-size:12px;opacity:0.7;margin-top:3px;">Removes the stplug-in Lua entry. Game files stay on disk.</span>
+                        <span style="display:block;font-size:12px;opacity:0.7;margin-top:3px;">Removes the Lua, registration, depot keys, manifests and ACF entry. Game files stay on disk.</span>
                     </button>
                     <button id="library-delete-full" class="btn btn-danger" style="text-align:left;padding:12px 16px;">
                         <strong>Remove completely</strong>
-                        <span style="display:block;font-size:12px;opacity:0.7;margin-top:3px;">Permanently deletes all game files from disk. This cannot be undone.</span>
+                        <span style="display:block;font-size:12px;opacity:0.7;margin-top:3px;">Permanently deletes the registration and all game files from disk. This cannot be undone.</span>
                     </button>
                 </div>
             </div>
@@ -2269,6 +2333,7 @@ start YourGame-Shipping.exe</pre>
     <script src="js/cloudsaves.js"></script>
     <script src="js/settings.js"></script>
     <script src="js/bulk_import.js"></script>
+    <script src="js/lua_manager.js"></script>
     <script src="js/dlc_check.js"></script>
     <div id="confirm-dialog" class="modal hidden">
         <div class="modal-overlay"></div>

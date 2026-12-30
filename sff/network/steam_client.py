@@ -254,7 +254,7 @@ _APPINFO_HTTP_UA = (
 )
 
 
-def fetch_app_info_http(app_id):
+def fetch_app_info_http(app_id, timeout=10):
     """Fetch one app's info from the SteamCMD HTTP mirror.
 
     api.steamcmd.net serves the same appinfo structure Valve ships
@@ -271,7 +271,7 @@ def fetch_app_info_http(app_id):
         resp = httpx.get(
             _APPINFO_HTTP_URL.format(app_id),
             headers={"User-Agent": _APPINFO_HTTP_UA, "Accept": "application/json"},
-            timeout=10,
+            timeout=timeout,
             follow_redirects=True,
         )
         if resp.status_code != 200:

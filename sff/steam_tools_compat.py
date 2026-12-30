@@ -91,25 +91,66 @@ def sync_manifest_to_config_depotcache(steam_path, manifest_path):
 
 
 def remove_lua_from_steam(steam_path, app_id: str | int):
-    dest_dir = steam_path / "config" / STPLUGIN_DIR
-    dest_file = dest_dir / f"{app_id}.lua"
+    steam = Path(steam_path)
+    app_id_str = str(app_id)
+    ok = True
     try:
+        stplug = steam / "config" / STPLUGIN_DIR
+        dest_file = stplug / f"{app_id_str}.lua"
         if dest_file.exists():
             dest_file.unlink()
             logger.info("Removed LUA from Steam config: %s", dest_file)
-        # Also sweep stray <steam>/config/<app_id>.lua files. A bug in the
-        # 6.2.4 download path landed the source lua next to stplug-in/
-        # before install_lua_to_steam copied it into stplug-in/. The fix
-        # routes downloads to saved_lua/ instead, but existing user
-        # installs may still carry the stray; clean them on every remove.
-        stray = steam_path / "config" / f"{app_id}.lua"
-        if stray.exists():
-            stray.unlink()
-            logger.info("Removed stray Steam config LUA: %s", stray)
-        return True
+        # Per-app override helper folder (stplug-in/<appid>/*.lua).
+        app_dir = stplug / app_id_str
+        if app_dir.is_dir():
+            for helper in app_dir.glob("*.lua"):
+                try:
+                    helper.unlink()
+                except OSError:
+                    pass
+            try:
+                app_dir.rmdir()
+            except OSError:
+                pass
+        # Also sweep stray <steam>/config/<app_id>.lua and legacy
+        # Steam/config/lua/<app_id>.lua files.
+        for stray in (
+            steam / "config" / f"{app_id_str}.lua",
+            steam / "config" / "lua" / f"{app_id_str}.lua",
+        ):
+            if stray.exists():
+                stray.unlink()
+                logger.info("Removed stray Steam config LUA: %s", stray)
     except OSError as e:
         logger.warning("Could not remove LUA from Steam config: %s", e)
-        return False
+        ok = False
+
+    # Remove all saved_lua copies too so the Library "SteaMidra managed"
+    # marker and Lua Manager don't keep showing a removed game.
+    try:
+        from sff.lua.installed import saved_lua_dirs
+        for root in saved_lua_dirs():
+            for target in (root / f"{app_id_str}.lua",):
+                try:
+                    if target.exists():
+                        target.unlink()
+                        logger.info("Removed saved LUA copy: %s", target)
+                except OSError as e:
+                    logger.debug("Could not remove saved LUA copy %s: %s", target, e)
+    except Exception as e:
+        logger.debug("saved_lua cleanup skipped: %s", e)
+
+    # SLSsteam registers Linux imports through config.yaml. Remove the app id
+    # there too (its watcher hot-reloads the running Steam client).
+    try:
+        from sff.lua.installed import _slssteam_config_path
+        sls_cfg = _slssteam_config_path()
+        if sls_cfg:
+            from sff.linux.yaml_config import remove_additional_app
+            remove_additional_app(sls_cfg, app_id_str)
+    except Exception as e:
+        logger.debug("SLSsteam cleanup skipped: %s", e)
+    return ok
 
 
 def remove_acf_and_manifests(steam_path, app_id: str | int, mounted_depots: dict, acf_path=None):
