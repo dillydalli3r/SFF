@@ -157,7 +157,7 @@ STORE_PAGE_JS = r"""
     st.id = 'steamidra-store-style';
     st.textContent =
       '.steamidra-add-wrap{display:inline-flex;flex-direction:column;align-items:flex-start;' +
-      'vertical-align:top;margin-left:8px;width:auto;height:32px;line-height:32px;text-align:left;' +
+      'vertical-align:top;margin-left:2px!important;width:auto;height:32px;line-height:32px;text-align:left;' +
       'position:relative;z-index:2;}' +
       '.steamidra-add-btn{display:inline-flex!important;align-items:center;justify-content:center;' +
       'white-space:nowrap;cursor:pointer;user-select:none;text-decoration:none!important;' +

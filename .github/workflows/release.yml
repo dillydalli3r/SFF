@@ -66,7 +66,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: linux-release
-          path: SteaMidra-*-linux.zip
+          path: |
+            SteaMidra-*-linux.zip
+            SteaMidra-*-x86_64.AppImage
   build-windows:
     runs-on: windows-latest
     steps:
@@ -132,6 +134,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
+            linux-release/SteaMidra-*-x86_64.AppImage
             linux-release/SteaMidra-*-linux.zip
             windows-release/SteaMidra-*-windows.zip
             windows-release/SteaMidra-*-Setup.exe

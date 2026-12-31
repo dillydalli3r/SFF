@@ -285,6 +285,11 @@ class ACFWriter:
         empty_depots: bool = False,
         depot_sizes: Optional[dict] = None,
         game_name: Optional[str] = None,
+        state_flags: str = "4",
+        pending_download: bool = False,
+        bytes_to_download: Optional[int] = None,
+        bytes_downloaded: Optional[int] = None,
+        readonly: Optional[bool] = None,
     ):
         # On Windows, LumaCore manages app ownership — ACF writing is not needed.
         if sys.platform == "win32":
@@ -306,28 +311,42 @@ class ACFWriter:
         # Older callers passed the full app manifest map (including macOS and
         # Windows depots) together with one total size.  Only actual installed
         # depots belong in InstalledDepots, and each entry needs its own size.
-        if not size_on_disk and manifest_map:
-            size_on_disk = sum(
-                manifest_sizes.get(str(d), 0) for d in manifest_map
-            )
-        if manifest_sizes:
-            _mapped_total = sum(
-                manifest_sizes.get(str(d), 0) for d in manifest_map
-            )
-            if _mapped_total > 0:
-                size_on_disk = _mapped_total
-        if not size_on_disk:
-            try:
-                game_dir = self.steam_lib_path / "steamapps" / "common" / installdir
-                if game_dir.is_dir():
-                    size_on_disk = sum(
-                        f.stat().st_size
-                        for f in game_dir.rglob("*")
-                        if f.is_file()
-                    )
-            except Exception:
-                pass
-        _fill_depot_sizes(manifest_sizes, manifest_map, size_on_disk)
+        mapped_total = (
+            sum(manifest_sizes.get(str(d), 0) for d in manifest_map)
+            if manifest_map else 0
+        )
+        if pending_download:
+            # Fast add path: only depots/manifests are prepared here; Steam
+            # downloads the content itself.  Mark the app Update Required so
+            # Steam picks the download up instead of believing it is installed.
+            size_on_disk = 0
+            if bytes_to_download is None:
+                bytes_to_download = mapped_total
+            if bytes_downloaded is None:
+                bytes_downloaded = 0
+            _fill_depot_sizes(manifest_sizes, manifest_map, int(bytes_to_download or 0))
+        else:
+            if not size_on_disk and manifest_map:
+                size_on_disk = mapped_total
+            if manifest_sizes:
+                if mapped_total > 0:
+                    size_on_disk = mapped_total
+            if not size_on_disk:
+                try:
+                    game_dir = self.steam_lib_path / "steamapps" / "common" / installdir
+                    if game_dir.is_dir():
+                        size_on_disk = sum(
+                            f.stat().st_size
+                            for f in game_dir.rglob("*")
+                            if f.is_file()
+                        )
+                except Exception:
+                    pass
+            _fill_depot_sizes(manifest_sizes, manifest_map, size_on_disk)
+            if bytes_to_download is None:
+                bytes_to_download = size_on_disk
+            if bytes_downloaded is None:
+                bytes_downloaded = size_on_disk
         if not installdir:
             installdir = app_id_str
             print(
@@ -341,15 +360,15 @@ class ACFWriter:
             "appid": app_id_str,
             "universe": "1",
             "name": app_name,
-            "StateFlags": "4",
+            "StateFlags": str(state_flags),
             "installdir": installdir,
             "LastUpdated": str(int(time.time())),
             "SizeOnDisk": str(size_on_disk),
             "StagingSize": "0",
             "buildid": str(buildid),
             "UpdateResult": "0",
-            "BytesToDownload": str(size_on_disk),
-            "BytesDownloaded": str(size_on_disk),
+            "BytesToDownload": str(int(bytes_to_download or 0)),
+            "BytesDownloaded": str(int(bytes_downloaded or 0)),
             "BytesToStage": "0",
             "BytesStaged": "0",
             "TargetBuildID": str(buildid),
@@ -359,7 +378,10 @@ class ACFWriter:
             "DownloadType": "1",
         }
         if manifest_map:
-            if empty_depots:
+            if empty_depots or pending_download:
+                # Nothing is installed on disk yet; leave the ACF in its
+                # pre-download state so Steam schedules the full depot pull
+                # (the manifests are already in depotcache).
                 app_state["InstalledDepots"] = {}
             else:
                 depot_list = list(manifest_map.items())
@@ -376,9 +398,16 @@ class ACFWriter:
                 + ("..." if len(manifest_map) > 3 else "")
             )
         acf_contents = {"AppState": app_state}
+        if acf_file.exists():
+            try:
+                os.chmod(acf_file, 0o644)
+            except OSError:
+                pass
         vdf_dump(acf_file, acf_contents)
+        if readonly is None:
+            readonly = not pending_download
         try:
-            os.chmod(acf_file, 0o444)
+            os.chmod(acf_file, 0o444 if readonly else 0o644)
         except OSError:
             pass
         print(f"Wrote .acf file to {acf_file}")

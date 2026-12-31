@@ -1404,10 +1404,11 @@ class WebBridge(QObject):
     @pyqtSlot(str, str)
     def download_dlc_oureveryday(self, dlc_appid, parent_appid):
         return _bridge_download_dlc_oureveryday(self, dlc_appid, parent_appid)
+    @pyqtSlot(str, str, str)
     @pyqtSlot(str, str)
     @pyqtSlot(str)
-    def download_missing_dlc(self, parent_appid, source="auto"):
-        return _bridge_download_missing_dlc(self, parent_appid, source)
+    def download_missing_dlc(self, parent_appid, source="auto", missing_ids_json=""):
+        return _bridge_download_missing_dlc(self, parent_appid, source, missing_ids_json)
     @pyqtSlot(str, str, str)
     def download_game_version(self, app_id, manifest_override_json, source='oureveryday'):
         return _bridge_download_game_version(self, app_id, manifest_override_json, source)

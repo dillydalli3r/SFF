@@ -35,6 +35,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time as _time
 from pathlib import Path
 
@@ -210,10 +211,14 @@ def _bridge_download_game_with_source(bridge, app_id, source, request_update='0'
 
     def _on_done(result):
         success = result is True
+        if success:
+            message = f"Added App {app_id} — depots ready, Steam will download the files"
+        else:
+            message = f"Failed to add App {app_id} to the library"
         bridge._emit_task_result(
             "download_fastest",
             success,
-            f"Download {'completed' if success else 'failed'} for App {app_id}",
+            message,
             app_id=app_id,
             is_windows=sys.platform == "win32",
         )
@@ -445,7 +450,7 @@ def _bridge_run_windows_fastest(bridge, app_id, source='', request_update=False,
 
         # Step 1: download lua
         bridge.download_progress.emit(json.dumps({
-            "app_id": app_id, "status": "Downloading Lua", "progress": 10
+            "app_id": app_id, "status": "Fetching Lua", "progress": 10
         }))
         if source == "hubcap":
             selected_source = LuaEndpoint.HUBCAP
@@ -506,6 +511,42 @@ def _bridge_run_windows_fastest(bridge, app_id, source='', request_update=False,
         parsed = parse_lua_contents(lua_contents, lua_path)
         if not parsed:
             return False
+        # Seed only the depot manifests (no content download): reuse provider
+        # ZIP-extracted/local manifests first, then fetch any missing GIDs via
+        # the fast HTTP metadata path (never Steam CM).
+        try:
+            from sff.manifest.downloader import ManifestDownloader
+            from sff.manifest.depot_history import get_current_manifests_for_app
+            _keyed_ids = {
+                str(dp.depot_id)
+                for dp in (parsed.depots or [])
+                if getattr(dp, "decryption_key", "")
+            }
+            if _keyed_ids:
+                _dl = ManifestDownloader(None, Path(steam_path))
+                _manifest_map: dict[str, str] = {}
+                for _did in _keyed_ids:
+                    try:
+                        _latest = _dl._find_latest_local_manifest_id(_did)
+                    except Exception:
+                        _latest = None
+                    if _latest:
+                        _manifest_map[_did] = str(_latest[0])
+                _missing_manifests = _keyed_ids - set(_manifest_map)
+                if _missing_manifests:
+                    try:
+                        _resolved = get_current_manifests_for_app(app_id, timeout=2.5)
+                    except Exception:
+                        _resolved = {}
+                    for _did in _missing_manifests:
+                        if _did in _resolved:
+                            _manifest_map[_did] = str(_resolved[_did])
+                if _manifest_map:
+                    _dl.download_manifests_parallel(
+                        parsed, auto_manifest=False, manifest_override=_manifest_map
+                    )
+        except Exception as _mf_exc:
+            logger.debug("Windows fastest manifest prep skipped: %s", _mf_exc)
         _auto_update_was_registered = _bridge_auto_update_was_registered(bridge, app_id)
 
         # Step 4: register app ID for injection
@@ -562,10 +603,8 @@ def _bridge_run_windows_fastest(bridge, app_id, source='', request_update=False,
         except Exception as e:
             logger.warning("ensure_library_has_app failed: %s", e)
 
-        # Step 9: skip manifest download — Lua + depotcache already seeded.
-        # ManifestDownloader would trigger a 20-45s steam_client login that
-        # freezes the UI. The acf_writer + ensure_library_has_app above
-        # already registered everything Steam needs.
+        # Step 9: manifests were seeded above from local provider files /
+        # fast HTTP metadata only. Steam handles the actual content download.
 
         # Step 10: track in download manager
         bridge.download_progress.emit(json.dumps({
@@ -583,7 +622,9 @@ def _bridge_run_windows_fastest(bridge, app_id, source='', request_update=False,
 
         # Step 11: done
         bridge.download_progress.emit(json.dumps({
-            "app_id": app_id, "status": "Complete", "progress": 100
+            "app_id": app_id,
+            "status": "Added to library — Steam will download the files",
+            "progress": 100
         }))
         return True
 
@@ -596,7 +637,12 @@ def _bridge_run_windows_fastest(bridge, app_id, source='', request_update=False,
 
 
 def _bridge_run_linux_fastest(bridge, app_id, source='', request_update=False, branch='', file_type=''):
-    """Wraps process_from_store; distinguishes real, partial, and no-sls runs."""
+    """Fast add-to-library on Linux: prepare depots only, let Steam download.
+
+    No game content chunks are fetched here.  The Lua, decryption keys and
+    depot manifests are placed in Steam's caches and the ACF is marked
+    Update Required so Steam pulls the actual game files natively.
+    """
     # Refuse to run when SLSSteam is not initialized; the old code returned
     # silently and the UI rendered 100% complete despite no work happening.
     sls_man = getattr(bridge._ui, "sls_man", None)
@@ -614,12 +660,12 @@ def _bridge_run_linux_fastest(bridge, app_id, source='', request_update=False, b
         from sff.core.structs import MainReturnCode
 
         bridge.download_progress.emit(json.dumps({
-            "app_id": app_id, "status": "Resolving manifests…", "progress": 5
+            "app_id": app_id, "status": "Resolving depot manifests…", "progress": 8
         }))
         # Current public manifests from cached/fast appinfo only. Do NOT call
         # get_depots_for_app() here: its historical mirror scrape can wait
         # ~10s on a failing GitHub tree and blocks every add.
-        manifest_override = get_current_manifests_for_app(app_id, timeout=3.5)
+        manifest_override = get_current_manifests_for_app(app_id, timeout=2.5)
 
         def _progress(status_text, pct):
             bridge.download_progress.emit(json.dumps({
@@ -639,27 +685,33 @@ def _bridge_run_linux_fastest(bridge, app_id, source='', request_update=False, b
             branch=branch or None,
             file_type=file_type or None,
             progress_cb=_progress,
+            depot_only=True,
         )
 
-        # process_from_store on Linux + sls_man writes ACF and the library
-        # entry, then returns LOOP_NO_PROMPT without running DepotDownloader.
-        # Surface a partial-success status, nudge Steam, and skip the bogus
-        # Complete/100 emit instead of pretending the download finished.
         if result is MainReturnCode.LOOP_NO_PROMPT:
             bridge.download_progress.emit(json.dumps({
                 "app_id": app_id,
-                "status": "ACF written, starting DDMod download...",
-                "progress": 50,
+                "status": "Could not add app to Steam library",
+                "progress": 0,
+                "error": True,
             }))
-            return _bridge_run_linux_ddmod_fallback(bridge, app_id, manifest_override, lib_override)
+            return False
 
         bridge.download_progress.emit(json.dumps({
-            "app_id": app_id, "status": "Complete", "progress": 100
+            "app_id": app_id,
+            "status": "Added to library — Steam will download the files",
+            "progress": 100,
         }))
         return True
 
     except Exception as e:
         logger.exception("Linux fastest download failed: %s", e)
+        bridge.download_progress.emit(json.dumps({
+            "app_id": app_id,
+            "status": f"Error: {e}",
+            "progress": 0,
+            "error": True,
+        }))
         return False
 
 
@@ -711,25 +763,294 @@ def _bridge_run_linux_ddmod_fallback(bridge, app_id, manifest_override, lib_path
 
 # ── DLC download ──────────────────────────────────────────────────────
 
-def _bridge_download_dlc_oureveryday(bridge, dlc_appid, parent_appid):
-    """Oureveryday DLC-only path: pull just the DLCs depot manifest +
-    decryption key without re-downloading the parent game.
+_FALLBACK_DEPOT_KEYS_CACHE: dict[str, str] | None = None
+_FALLBACK_DEPOT_KEYS_LOCK = threading.Lock()
 
-    Flow:
-      1. Resolve parent app info from Steam, pull every depot whose
-         `dlcappid` matches the DLC appid. If Steam exposes the DLC as
-         appid-only, append the appid line and stop there.
-      2. For each depot, fetch the depot key from the bundled key
-         database (same one oureveryday uses for the full game flow).
-         Skip any depot whose key isn't on file.
-      3. Pull the manifest bytes through the existing cascade
-         (gmrc -> ManifestHub https mirrors -> GitHub mirror -> CDN)
-         and drop into <steam>/depotcache/.
-      4. APPEND `addappid(<depot>, 1, "<key>")` lines to the existing
-         <steam>/config/stplug-in/<parent>.lua. Never overwrite the
-         whole file, so existing depot keys + setManifestid pins the
-         user already has stay intact. If the parent lua doesnt exist
-         yet, create it with `addappid(<parent>)` plus the new lines.
+
+def _load_fallback_depot_keys() -> dict[str, str]:
+    """Load the bundled depot-key database once (cached in memory)."""
+    global _FALLBACK_DEPOT_KEYS_CACHE
+    with _FALLBACK_DEPOT_KEYS_LOCK:
+        if _FALLBACK_DEPOT_KEYS_CACHE is not None:
+            return _FALLBACK_DEPOT_KEYS_CACHE
+        candidates = []
+        try:
+            from sff.lua.provider import provider_file_candidates
+            candidates.extend(provider_file_candidates())
+        except Exception:
+            pass
+        candidates.append(Path(__file__).parent.parent.parent / "lua" / "fallback_depotkeys.json")
+        cached: dict[str, str] = {}
+        for db in candidates:
+            try:
+                if not Path(db).exists():
+                    continue
+                raw = json.loads(Path(db).read_text(encoding="utf-8"))
+                if not isinstance(raw, dict):
+                    continue
+                for depot_id, entry in raw.items():
+                    did = str(depot_id)
+                    if not did.isdigit():
+                        continue
+                    if isinstance(entry, dict):
+                        key = str(entry.get("key", "") or "")
+                    else:
+                        key = str(entry or "")
+                    if key:
+                        cached[did] = key
+                if cached:
+                    break
+            except Exception as exc:
+                logger.debug("fallback depot key db load failed: %s", exc)
+        _FALLBACK_DEPOT_KEYS_CACHE = cached
+        return cached
+
+
+def _fast_dlc_depot_candidates(parent_appid, dlc_ids, lua_keys=None, include_keyless=False) -> dict[str, dict]:
+    """Resolve DLC depots + keys + public manifest GIDs without Steam CM.
+
+    Uses the fast HTTP/cache appinfo lookup (bounded timeout) for the parent
+    and each missing DLC, and fills depot keys from the Lua and bundled key DB.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+    from sff.lua.metadata import fetch_app_info_fast
+
+    parent_id = str(parent_appid)
+    dlc_list = [str(x) for x in dlc_ids or [] if str(x).isdigit()]
+    infos: dict[str, dict] = {}
+    try:
+        infos[parent_id] = fetch_app_info_fast(parent_id, timeout=2.5) or {}
+    except Exception:
+        infos[parent_id] = {}
+    if dlc_list:
+        try:
+            with ThreadPoolExecutor(max_workers=min(6, len(dlc_list))) as pool:
+                futures = {
+                    pool.submit(fetch_app_info_fast, did, timeout=2.5): did
+                    for did in dlc_list[:24]
+                }
+                for fut, did in futures.items():
+                    try:
+                        infos[did] = fut.result(timeout=2.7) or {}
+                    except Exception:
+                        infos[did] = {}
+        except Exception:
+            pass
+
+    lua_keys = {str(k): str(v) for k, v in (lua_keys or {}).items() if str(v)}
+    fallback = None
+    out: dict[str, dict] = {}
+
+    def _fallback_key(did):
+        nonlocal fallback
+        if fallback is None:
+            fallback = _load_fallback_depot_keys()
+        return fallback.get(did, "")
+
+    def _add(depot_id, meta, owner_dlc):
+        did = str(depot_id)
+        if not did.isdigit() or did == parent_id or did in dlc_list:
+            return
+        if not isinstance(meta, dict):
+            return
+        key = lua_keys.get(did) or _fallback_key(did) or ""
+        if not key and not include_keyless:
+            return
+        pub = (meta.get("manifests") or {}).get("public") or {}
+        gid = str(pub.get("gid") or "") if isinstance(pub, dict) else ""
+        try:
+            size = int(pub.get("size") or 0) if isinstance(pub, dict) else 0
+        except (TypeError, ValueError):
+            size = 0
+        dlc_appid = str(meta.get("dlcappid") or owner_dlc or "")
+        prev = out.get(did) or {}
+        out[did] = {
+            "key": key,
+            "manifest": gid or prev.get("manifest", ""),
+            "size": size or prev.get("size", 0),
+            "dlc_appid": dlc_appid or prev.get("dlc_appid", ""),
+        }
+        if prev.get("key") and not key:
+            out[did]["key"] = prev["key"]
+
+    parent_depots = (infos.get(parent_id) or {}).get("depots")
+    if isinstance(parent_depots, dict):
+        for did, meta in parent_depots.items():
+            if not isinstance(meta, dict):
+                continue
+            dlcapp = str(meta.get("dlcappid") or "")
+            if dlcapp in dlc_list:
+                _add(did, meta, dlcapp)
+
+    for dlc_id in dlc_list:
+        dlc_depots = (infos.get(dlc_id) or {}).get("depots")
+        if isinstance(dlc_depots, dict):
+            for did, meta in dlc_depots.items():
+                if isinstance(meta, dict):
+                    _add(did, meta, dlc_id)
+    return out
+
+
+def _ensure_dlc_depot_manifests(steam_path, parent_appid, candidates) -> dict[str, dict]:
+    """Fetch only the depot manifest files for DLC depots (no content)."""
+    if not candidates:
+        return candidates
+    from types import SimpleNamespace
+    from sff.manifest.downloader import ManifestDownloader
+
+    downloader = ManifestDownloader(None, Path(steam_path))
+    manifest_map: dict[str, str] = {}
+    for did, info in candidates.items():
+        gid = str(info.get("manifest") or "")
+        if not gid:
+            try:
+                latest = downloader._find_latest_local_manifest_id(str(did))
+            except Exception:
+                latest = None
+            if latest:
+                gid = str(latest[0])
+                info["manifest"] = gid
+        if gid:
+            manifest_map[str(did)] = gid
+    if not manifest_map:
+        return candidates
+    fake_lua = SimpleNamespace(
+        app_id=str(parent_appid),
+        depots=[
+            SimpleNamespace(
+                depot_id=str(did),
+                decryption_key=str(candidates[did].get("key") or ""),
+            )
+            for did in manifest_map
+        ],
+    )
+    try:
+        downloader.download_manifests_parallel(
+            fake_lua, auto_manifest=False, manifest_override=manifest_map
+        )
+    except Exception as exc:
+        logger.debug("DLC manifest download failed (non-fatal): %s", exc)
+    return candidates
+
+
+def _patch_parent_acf_pending_update(steam_path, parent_appid, candidates) -> bool:
+    """Add DLC depots to the parent ACF and mark it update-required.
+
+    Leaves the game files to Steam; only metadata/manifests are prepared.
+    """
+    if not candidates:
+        return False
+    acf_path = _find_app_manifest_acf(steam_path, parent_appid)
+    if acf_path is None:
+        return False
+    try:
+        from sff.core.storage.vdf import vdf_load, vdf_dump
+        data = vdf_load(acf_path)
+        state = data.get("AppState")
+        if not isinstance(state, dict):
+            return False
+        installed = state.get("InstalledDepots")
+        if not isinstance(installed, dict):
+            installed = {}
+            state["InstalledDepots"] = installed
+        changed = False
+        added_size = 0
+        for did, info in candidates.items():
+            gid = str(info.get("manifest") or "")
+            if not gid:
+                continue
+            size = str(info.get("size") or 0)
+            dlc_appid = str(info.get("dlc_appid") or "")
+            entry = installed.get(str(did))
+            if isinstance(entry, dict):
+                if str(entry.get("manifest") or "") != gid:
+                    entry["manifest"] = gid
+                    changed = True
+                if size and str(entry.get("size") or "0") in ("", "0"):
+                    entry["size"] = size
+                    changed = True
+                if dlc_appid and not entry.get("dlcappid"):
+                    entry["dlcappid"] = dlc_appid
+                    changed = True
+            else:
+                installed[str(did)] = {
+                    "manifest": gid,
+                    "size": size,
+                    "dlcappid": dlc_appid,
+                }
+                changed = True
+            try:
+                added_size += int(size)
+            except (TypeError, ValueError):
+                pass
+        if not changed:
+            return False
+        try:
+            flags = int(str(state.get("StateFlags", "0") or "0"))
+        except (TypeError, ValueError):
+            flags = 0
+        # Preserve the installed bit for an existing game, add UpdateRequired.
+        state["StateFlags"] = str((flags & 4) | 2)
+        state["UpdateResult"] = "0"
+        state["ScheduledAutoUpdate"] = "0"
+        if added_size > 0:
+            state["BytesToDownload"] = str(added_size)
+        state["BytesDownloaded"] = "0"
+        state.pop("MountedDepots", None)
+        data["AppState"] = state
+        try:
+            os.chmod(acf_path, 0o644)
+        except OSError:
+            pass
+        vdf_dump(acf_path, data)
+        # Keep writable so Steam can finish the download and rewrite the ACF.
+        try:
+            os.chmod(acf_path, 0o644)
+        except OSError:
+            pass
+        # Mirror manifests into the library's depotcache as well.
+        lib_root = acf_path.parent.parent
+        for did, info in candidates.items():
+            gid = str(info.get("manifest") or "")
+            if not gid:
+                continue
+            fname = f"{did}_{gid}.manifest"
+            sources = [
+                Path(steam_path) / "depotcache" / fname,
+                Path(steam_path) / "config" / "depotcache" / fname,
+            ]
+            for src in sources:
+                if not src.exists():
+                    continue
+                for dst_dir in (
+                    lib_root / "steamapps" / "depotcache",
+                    lib_root / "depotcache",
+                ):
+                    try:
+                        dst_dir.mkdir(parents=True, exist_ok=True)
+                        dst = dst_dir / fname
+                        if not dst.exists():
+                            shutil.copy2(src, dst)
+                    except Exception:
+                        pass
+                break
+        logger.info(
+            "Patched parent ACF %s for %d DLC depot(s) (pending Steam download)",
+            acf_path.name, len(candidates),
+        )
+        return True
+    except Exception as exc:
+        logger.debug("Parent ACF DLC patch failed: %s", exc)
+        return False
+
+
+def _bridge_download_dlc_oureveryday(bridge, dlc_appid, parent_appid):
+    """Fast DLC-only add: prepare the DLC's depot keys + manifests only.
+
+    Steam downloads the actual DLC files itself.  No content chunks are
+    fetched here.  Existing parent Lua lines are preserved; only missing key
+    lines and the DLC appid are appended, then the parent ACF is marked
+    Update Required with the DLC depots so Steam picks up the download.
     """
     if not dlc_appid or not dlc_appid.strip().isdigit():
         bridge._emit_task_result("download_dlc", False, f"Invalid DLC App ID: '{dlc_appid}'")
@@ -741,314 +1062,115 @@ def _bridge_download_dlc_oureveryday(bridge, dlc_appid, parent_appid):
     def _do():
         import json as _json
         from pathlib import Path as _Path
-        try:
-            from sff.network.steam_client import create_provider_for_current_thread
-            from sff.manifest.downloader import ManifestDownloader
-        except Exception as e:
-            logger.exception("download_dlc_oureveryday: import failed: %s", e)
-            return (False, f"Internal error: {e}")
 
         steam_path = bridge._steam_path
         if not steam_path:
             return (False, "Steam path not configured")
+        steam = _Path(steam_path)
 
-        bridge.download_progress.emit(_json.dumps({
-            "app_id": dlc_appid, "status": "Resolving DLC depots", "progress": 10
-        }))
-
-        # Step 1: parent appinfo for depot mapping
-        # SteamClient binds gevents hub to whichever OS thread built it,
-        # so the get_single_app_info call MUST live on the same thread
-        # as the client. Building the provider on this thread but
-        # submit()ing the I/O onto an executor thread fires
-        # "would block forever". Spin a throwaway provider INSIDE the
-        # executor for the timed app-info hit, and keep the local
-        # `provider` (built on this thread) for the downstream
-        # ManifestDownloader / cdn calls below.
-        try:
-            provider = create_provider_for_current_thread()
-            from concurrent.futures import ThreadPoolExecutor, TimeoutError as _FT
-            def _fetch_parent_info():
-                try:
-                    from sff.lua.metadata import fetch_app_info_fast
-                    fast = fetch_app_info_fast(parent_appid, timeout=3.5)
-                    depots_fast = (fast.get("depots") or {}) if isinstance(fast, dict) else {}
-                    if any(str(d).isdigit() for d in depots_fast):
-                        return fast
-                except Exception:
-                    pass
-                from sff.network.steam_client import create_provider_for_current_thread as _mk
-                return _mk().get_single_app_info(int(parent_appid), quick=True)
-            parent_info = None
-            _ex = ThreadPoolExecutor(max_workers=1)
-            try:
-                _fut = _ex.submit(_fetch_parent_info)
-                parent_info = _fut.result(timeout=8)
-            except _FT:
-                return (False, "Steam app-info timed out (CM down?)")
-            finally:
-                # Never block on a stuck task — the deadline already
-                # fired; just abandon the worker thread.
-                _ex.shutdown(wait=False)
-        except Exception as e:
-            logger.warning("download_dlc_oureveryday: provider failed: %s", e)
-            return (False, f"Steam query failed: {e}")
-        if not parent_info:
-            return (False, f"Steam returned no info for parent app {parent_appid}")
-
-        depots = parent_info.get("depots") or {}
-        if not isinstance(depots, dict):
-            return (False, "Parent depot map is malformed")
-
-        dlc_depots = []
-        dlc_depot_sizes = {}
-        for depot_id, depot_data in depots.items():
-            if not depot_id.isdigit() or not isinstance(depot_data, dict):
-                continue
-            if str(depot_data.get("dlcappid", "")) != str(dlc_appid):
-                continue
-            manifests = depot_data.get("manifests") or {}
-            gid = ""
-            size_val = 0
-            if isinstance(manifests, dict):
-                pub = manifests.get("public") or {}
-                if isinstance(pub, dict):
-                    gid = str(pub.get("gid") or "")
-                    try:
-                        size_val = int(pub.get("size") or 0)
-                    except (TypeError, ValueError):
-                        size_val = 0
-            dlc_depots.append((depot_id, gid))
-            if size_val > 0:
-                dlc_depot_sizes[str(depot_id)] = size_val
-
-        keys_dict = {}
-        if dlc_depots:
-            # Step 2: bundled depot keys
+        def emit(status_text, pct):
             bridge.download_progress.emit(_json.dumps({
-                "app_id": dlc_appid, "status": "Loading depot keys", "progress": 25
-            }))
-            try:
-                local_db = _Path(__file__).parent.parent.parent / "lua" / "fallback_depotkeys.json"
-                if local_db.exists():
-                    keys_dict = _json.loads(local_db.read_text(encoding="utf-8"))
-                    if keys_dict:
-                        _flat = {}
-                        for _dk, _dv in keys_dict.items():
-                            if isinstance(_dv, dict):
-                                _flat[str(_dk)] = str(_dv.get("key", "") or "")
-                            else:
-                                _flat[str(_dk)] = str(_dv or "")
-                        keys_dict = _flat
-            except Exception as e:
-                logger.debug("download_dlc_oureveryday: key db load failed: %s", e)
-
-        cdn = None
-        downloader = None
-        saved = 0
-        new_lines = []
-        if dlc_depots:
-            # Step 3: fetch manifests through the standard cascade
-            bridge.download_progress.emit(_json.dumps({
-                "app_id": dlc_appid, "status": "Downloading DLC manifests", "progress": 50
-            }))
-            downloader = ManifestDownloader(provider, _Path(steam_path))
-            try:
-                cdn = downloader.get_cdn_client()
-            except Exception as e:
-                logger.debug("download_dlc_oureveryday: cdn client failed: %s", e)
-
-            for depot_id, gid in dlc_depots:
-                key = keys_dict.get(depot_id)
-                if not key:
-                    logger.debug("download_dlc_oureveryday: no bundled key for depot %s", depot_id)
-                    continue
-                if not gid:
-                    # No public manifest GID listed. Still add the key line
-                    # so LumaCore can decrypt anything Steam later resolves
-                    # for that depot.
-                    new_lines.append(f'addappid({depot_id}, 1, "{key}")')
-                    continue
-                try:
-                    raw = downloader.download_single_manifest(
-                        depot_id, gid, cdn_client=cdn, app_id=str(parent_appid),
-                    )
-                except Exception as e:
-                    logger.debug("download_dlc_oureveryday: depot %s fetch raised: %s", depot_id, e)
-                    raw = None
-                if raw:
-                    try:
-                        if downloader._write_manifest_to_depotcache(raw, depot_id, gid, decrypt=False, dec_key=key):
-                            saved += 1
-                    except Exception as e:
-                        logger.debug("download_dlc_oureveryday: write %s_%s failed: %s", depot_id, gid, e)
-                new_lines.append(f'addappid({depot_id}, 1, "{key}")')
-        else:
-            bridge.download_progress.emit(_json.dumps({
-                "app_id": dlc_appid,
-                "status": "DLC is appid-only; updating parent lua",
-                "progress": 70,
-                "info": True,
+                "app_id": dlc_appid, "status": status_text, "progress": pct
             }))
 
-        # Always announce the DLC appid as owned even if no depots had
-        # keys — the appid alone is enough for LumaCore to mark the
-        # title.
-        new_lines.append(f"addappid({dlc_appid})")
-
-        # Step 4: merge into existing parent lua, preserving prior keys
-        bridge.download_progress.emit(_json.dumps({
-            "app_id": dlc_appid, "status": "Updating parent lua", "progress": 85
-        }))
-        stplug = _Path(steam_path) / "config" / "stplug-in"
+        emit("Resolving DLC depots…", 15)
+        stplug = steam / "config" / "stplug-in"
         stplug.mkdir(parents=True, exist_ok=True)
         lua_path = stplug / f"{parent_appid}.lua"
         existing_text = ""
         if lua_path.exists():
             try:
                 existing_text = lua_path.read_text(encoding="utf-8", errors="replace")
-            except Exception as e:
-                logger.warning("download_dlc_oureveryday: could not read existing lua: %s", e)
-                existing_text = ""
-        if not existing_text:
-            # Fresh lua. Seed with parent appid line so LumaCore picks
-            # the title up.
-            existing_text = f"addappid({parent_appid})\n"
+            except Exception as exc:
+                logger.warning("download_dlc_oureveryday: could not read parent lua: %s", exc)
+        lua_keys = {}
+        if existing_text:
+            try:
+                from sff.lua.manager import parse_lua_contents
+                existing_parsed = parse_lua_contents(
+                    existing_text, lua_path, app_id_hint=str(parent_appid)
+                )
+                if existing_parsed is not None:
+                    lua_keys = {
+                        str(dp.depot_id): str(dp.decryption_key)
+                        for dp in (existing_parsed.depots or [])
+                        if getattr(dp, "decryption_key", "")
+                    }
+            except Exception:
+                pass
 
-        # Dedupe: skip lines that already appear verbatim in the file.
-        # Lua matching here is line-for-line, so this avoids double
-        # entries on repeat clicks.
-        existing_lines = set(l.strip() for l in existing_text.splitlines() if l.strip())
-        appended = 0
+        candidates = _fast_dlc_depot_candidates(parent_appid, [dlc_appid], lua_keys=lua_keys)
+        new_lines = []
+        for depot_id, info in candidates.items():
+            key = str(info.get("key") or "")
+            if key:
+                new_lines.append(f'addappid({depot_id}, 1, "{key}")')
+        new_lines.append(f"addappid({dlc_appid})")
+
+        emit("Updating parent Lua…", 45)
+        if not existing_text:
+            existing_text = f"addappid({parent_appid})\n"
+        existing_lines = {ln.strip() for ln in existing_text.splitlines() if ln.strip()}
         extra = []
         for line in new_lines:
             if line not in existing_lines:
                 extra.append(line)
                 existing_lines.add(line)
-                appended += 1
         if extra:
             if not existing_text.endswith("\n"):
                 existing_text += "\n"
             existing_text += "\n".join(extra) + "\n"
             try:
                 lua_path.write_text(existing_text, encoding="utf-8")
-            except Exception as e:
-                logger.exception("download_dlc_oureveryday: lua write failed: %s", e)
-                return (False, f"Failed to write parent lua: {e}")
+            except Exception as exc:
+                logger.exception("download_dlc_oureveryday: lua write failed: %s", exc)
+                return (False, f"Failed to write parent Lua: {exc}")
 
-         # Step 5: update parent ACF with DLC depot entries so Steam
-        # routes DLC content to the game's library folder, not a random
-        # place.  Without this the ACF lacks InstalledDepots for the DLC
-        # depots and Steam may put downloaded content in a default library.
-        game_installdir = None
-        game_library = None
+        emit("Writing depot keys…", 60)
         try:
-            from sff.core.storage.vdf import get_steam_libs as _gsl, vdf_load as _vl, vdf_dump as _vd
-            _libs = _gsl(steam_path) if steam_path else []
-            for _lib in _libs:
-                _acf = _Path(_lib) / "steamapps" / f"appmanifest_{parent_appid}.acf"
-                if not _acf.exists():
-                    continue
-                _data = _vl(_acf)
-                _state = _data.get("AppState", {})
-                if not isinstance(_state, dict):
-                    break
-                game_installdir = str(_state.get("installdir", ""))
-                game_library = _lib
-                _installed = _state.setdefault("InstalledDepots", {})
-                _changed = False
-                for _did, _gid in dlc_depots:
-                    _ds = str(_did)
-                    _gs = str(_gid) if _gid else "0"
-                    _entry = _installed.get(_ds)
-                    if isinstance(_entry, dict):
-                        if _entry.get("manifest", "0") != _gs:
-                            _entry["manifest"] = _gs
-                            _changed = True
-                        if not _entry.get("dlcappid"):
-                            _entry["dlcappid"] = str(dlc_appid)
-                            _changed = True
-                        if dlc_depot_sizes.get(_ds) and str(_entry.get("size") or "0") == "0":
-                            _entry["size"] = str(dlc_depot_sizes[_ds])
-                            _changed = True
-                    else:
-                        _installed[_ds] = {
-                            "manifest": _gs,
-                            "size": str(dlc_depot_sizes.get(_ds, 0) or 0),
-                            "dlcappid": str(dlc_appid),
-                        }
-                        _changed = True
-                if _changed:
-                    _state["InstalledDepots"] = _installed
-                    _state.pop("MountedDepots", None)
-                    _data["AppState"] = _state
-                    _vd(_acf, _data)
-                    try:
-                        if sys.platform != "win32":
-                            os.chmod(_acf, 0o444)
-                    except OSError:
-                        pass
-                    logger.info(
-                        "download_dlc_oureveryday: patched %s with %d DLC depot(s)",
-                        _acf.name, len(dlc_depots),
-                    )
-                break
-        except Exception as e:
-            logger.exception("download_dlc_oureveryday: ACF update failed: %s", e)
+            from sff.lua.manager import parse_lua_contents
+            from sff.lua.writer import ConfigVDFWriter
+            parsed = parse_lua_contents(existing_text, lua_path, app_id_hint=str(parent_appid))
+            if parsed is not None:
+                ConfigVDFWriter(steam).add_decryption_keys_to_config(parsed)
+        except Exception as exc:
+            logger.debug("download_dlc_oureveryday: config key write failed: %s", exc)
 
-        # Step 6: download actual DLC depot files so the content
-        # exists on disk (not just manifest + ACF entries with 0 MB).
-        dlc_downloaded = 0
-        if dlc_depots and game_installdir and game_library and saved > 0:
-            game_dir = _Path(game_library) / "steamapps" / "common" / game_installdir
-            bridge.download_progress.emit(_json.dumps({
-                "app_id": dlc_appid, "status": "Downloading DLC files", "progress": 65
-            }))
-            for _did, _gid in dlc_depots:
-                _key = keys_dict.get(_did)
-                if not _key or not _gid:
-                    continue
-                try:
-                    from sff.downloads.native_downloader import download_depot as _ndl
-                    _mf = _Path(steam_path) / "depotcache" / f"{_did}_{_gid}.manifest"
-                    if not _mf.exists():
-                        _mf = _Path(steam_path) / "config" / "depotcache" / f"{_did}_{_gid}.manifest"
-                    _ok, _sz = _ndl(
-                        parent_appid, _did, _gid, _key, game_dir,
-                        print_fn=lambda m: logger.debug("  [DLC ndl] %s", m),
-                        os_filter=("linux" if sys.platform.startswith("linux") else "windows"),
-                        steam_path=steam_path,
-                        manifest_path=_mf if _mf.exists() else None,
-                    )
-                    if _ok:
-                        dlc_downloaded += 1
-                        logger.debug("download_dlc_oureveryday: DLC depot %s downloaded (%s bytes)", _did, _sz)
-                except ImportError:
-                    logger.debug("download_dlc_oureveryday: native downloader not available, skipping depot download")
-                    break
-                except Exception as _e:
-                    logger.debug("download_dlc_oureveryday: DLC depot %s download failed: %s", _did, _e)
+        saved = 0
+        if candidates:
+            emit("Fetching DLC depot manifests…", 72)
+            try:
+                _ensure_dlc_depot_manifests(steam, parent_appid, candidates)
+                saved = sum(1 for info in candidates.values() if info.get("manifest"))
+                _patch_parent_acf_pending_update(steam, parent_appid, candidates)
+            except Exception as exc:
+                logger.debug("download_dlc_oureveryday: manifest/ACF prep failed: %s", exc)
+        else:
+            emit("DLC is appid-only; updating library…", 72)
 
-        # Register DLC in SLSsteam on Linux so it shows in Steam properties
+        # Register DLC in SLSsteam on Linux so it shows in Steam properties.
         if sys.platform == "linux":
             try:
+                from sff.linux.yaml_config import add_additional_app, add_dlc_data
+                from sff.lua.installed import _slssteam_config_path
+                cfg = _slssteam_config_path()
+                if cfg:
+                    add_additional_app(cfg, str(dlc_appid))
+                    add_dlc_data(cfg, str(parent_appid), str(dlc_appid), "")
                 if hasattr(bridge._ui, "sls_man") and bridge._ui.sls_man:
                     bridge._ui.sls_man.add_ids([int(dlc_appid)])
-            except Exception as e:
-                logger.warning("download_dlc_oureveryday: SLSsteam DLC registration failed: %s", e)
+            except Exception as exc:
+                logger.debug("download_dlc_oureveryday: SLSsteam registration failed: %s", exc)
 
-        bridge.download_progress.emit(_json.dumps({
-            "app_id": dlc_appid, "status": "Complete", "progress": 100
-        }))
-        if dlc_depots:
-            _extras = f", {dlc_downloaded} depot(s) downloaded" if dlc_downloaded else ""
+        emit("Complete", 100)
+        if candidates:
             msg = (
-                f"DLC {dlc_appid} added to {parent_appid}.lua "
-                f"({saved} manifest(s) saved, {appended} key line(s) appended, "
-                f"ACF patched with {len(dlc_depots)} DLC depot(s){_extras})"
+                f"DLC {dlc_appid} added to {parent_appid} "
+                f"({len(candidates)} depot(s), {saved} manifest(s) prepared — "
+                "Steam will download the files)"
             )
         else:
-            state = "already present" if appended == 0 else "appid line appended"
+            state = "already present" if not extra else "appid line appended"
             msg = f"DLC {dlc_appid} added to {parent_appid}.lua ({state}; no separate depots)"
         return (True, msg)
 
@@ -1057,20 +1179,19 @@ def _bridge_download_dlc_oureveryday(bridge, dlc_appid, parent_appid):
             ok, msg = result
             bridge._emit_task_result("download_dlc", ok, msg, dlc_app_id=dlc_appid, parent_app_id=parent_appid)
         else:
-            bridge._emit_task_result("download_dlc", False, "DLC download failed", dlc_app_id=dlc_appid, parent_app_id=parent_appid)
+            bridge._emit_task_result("download_dlc", False, "DLC add failed", dlc_app_id=dlc_appid, parent_app_id=parent_appid)
 
     bridge._run_async(_do, on_done=_on_done)
 
 
-def _bridge_download_missing_dlc(bridge, parent_appid, source="auto"):
-    """Add all missing DLC for an already-owned game via the provider chain.
+def _bridge_download_missing_dlc(bridge, parent_appid, source="auto", missing_ids_json=""):
+    """Fast add of all missing DLC for an owned game.
 
-    Pulls the parent Lua from Hubcap / Ryuu / free fallback (which carries all
-    DLC appids, depot keys and manifests), merges its addappid/setManifestid
-    lines into the parent ``stplug-in/<appid>.lua`` without touching game
-    files, writes depot keys to config.vdf, and registers the DLC entries with
-    SLSsteam.  This avoids the old per-DLC Steam CM appinfo lookup that could
-    stall for 35s per DLC on games the SteamCMD mirror has no depot data for.
+    Prepares only the DLC app ids, depot keys and depot manifests, then marks
+    the parent ACF update-required so Steam downloads the DLC content itself.
+    No game files are downloaded here.  When the caller already knows the
+    missing DLC list (store/library button) it is reused instead of forcing a
+    fresh store lookup.
     """
     parent_appid = str(parent_appid or "").strip()
     if not parent_appid.isdigit():
@@ -1103,42 +1224,50 @@ def _bridge_download_missing_dlc(bridge, parent_appid, source="auto"):
                 "progress": pct,
             }))
 
+        def _keys_from_lua(text):
+            keys = {}
+            try:
+                parsed = parse_lua_contents(text, lua_path, app_id_hint=parent_appid)
+                if parsed is not None:
+                    keys = {
+                        str(dp.depot_id): str(dp.decryption_key)
+                        for dp in (parsed.depots or [])
+                        if getattr(dp, "decryption_key", "")
+                    }
+            except Exception:
+                pass
+            return keys
+
         emit("Checking missing DLC…", 5)
-        status = dlc_state.get_dlc_status(
-            steam, parent_appid, data_dir=sff_data_dir(), force_store=True
-        )
-        missing = [str(x) for x in (status.get("missing_ids") or []) if str(x).isdigit()]
+        pre_missing: list[str] = []
+        if missing_ids_json:
+            try:
+                raw_missing = _json.loads(missing_ids_json)
+                if isinstance(raw_missing, list):
+                    pre_missing = [
+                        str(x).strip() for x in raw_missing
+                        if str(x).strip().isdigit()
+                    ]
+            except Exception:
+                pre_missing = []
+        status: dict = {}
+        if pre_missing:
+            missing = list(dict.fromkeys(pre_missing))
+            try:
+                status = dlc_state.get_dlc_status(
+                    steam, parent_appid, data_dir=sff_data_dir(), force_store=False
+                )
+            except Exception:
+                status = {"entries": [], "missing_ids": missing}
+        else:
+            status = dlc_state.get_dlc_status(
+                steam, parent_appid, data_dir=sff_data_dir(), force_store=True
+            )
+            missing = [str(x) for x in (status.get("missing_ids") or []) if str(x).isdigit()]
         if not missing:
             emit("Complete", 100)
             return (True, "All DLC are already added", 0)
 
-        emit("Fetching DLC Lua from providers…", 15)
-        tmpdir = _Path(_tempfile.mkdtemp(prefix="steamidra_dlc_"))
-        provider_text = ""
-        try:
-            try:
-                lua_path = download_lua_direct(
-                    tmpdir,
-                    parent_appid,
-                    source or None,
-                    steam_path=steam,
-                    fallback=True,
-                )
-            except Exception as exc:
-                logger.debug("download_missing_dlc: provider Lua fetch failed: %s", exc)
-                lua_path = None
-            if lua_path and _Path(lua_path).exists():
-                try:
-                    provider_text = _Path(lua_path).read_text(encoding="utf-8", errors="replace")
-                except Exception:
-                    provider_text = ""
-        finally:
-            try:
-                _shutil.rmtree(tmpdir, ignore_errors=True)
-            except Exception:
-                pass
-
-        emit("Merging DLC into parent Lua…", 60)
         stplug = steam / "config" / "stplug-in"
         stplug.mkdir(parents=True, exist_ok=True)
         lua_path = stplug / f"{parent_appid}.lua"
@@ -1148,11 +1277,56 @@ def _bridge_download_missing_dlc(bridge, parent_appid, source="auto"):
                 existing_text = lua_path.read_text(encoding="utf-8", errors="replace")
             except Exception:
                 existing_text = ""
+        lua_keys = _keys_from_lua(existing_text) if existing_text else {}
+
+        # See if local Lua + bundled key DB already cover the DLC depots.
+        # Only hit the provider chain when a DLC depot still lacks a key.
+        prelim_candidates: dict = {}
+        try:
+            prelim_candidates = _fast_dlc_depot_candidates(
+                parent_appid, missing, lua_keys=lua_keys, include_keyless=True
+            )
+        except Exception:
+            prelim_candidates = {}
+        depots_without_key = [
+            d for d, info in prelim_candidates.items() if not info.get("key")
+        ]
+        need_provider = (not prelim_candidates) or bool(depots_without_key)
+
+        provider_text = ""
+        if need_provider:
+            emit("Fetching DLC Lua from providers…", 20)
+            tmpdir = _Path(_tempfile.mkdtemp(prefix="steamidra_dlc_"))
+            try:
+                try:
+                    provider_lua_path = download_lua_direct(
+                        tmpdir,
+                        parent_appid,
+                        source or None,
+                        steam_path=steam,
+                        fallback=True,
+                    )
+                except Exception as exc:
+                    logger.debug("download_missing_dlc: provider Lua fetch failed: %s", exc)
+                    provider_lua_path = None
+                if provider_lua_path and _Path(provider_lua_path).exists():
+                    try:
+                        provider_text = _Path(provider_lua_path).read_text(encoding="utf-8", errors="replace")
+                    except Exception:
+                        provider_text = ""
+            finally:
+                try:
+                    _shutil.rmtree(tmpdir, ignore_errors=True)
+                except Exception:
+                    pass
+        else:
+            emit("Using local DLC depot keys…", 20)
+
+        emit("Merging DLC into parent Lua…", 45)
         lines = [ln for ln in existing_text.splitlines() if ln.strip()]
         if not lines:
             lines = [f"addappid({parent_appid})"]
         existing_norm = {ln.strip() for ln in lines if ln.strip()}
-        appended = 0
         line_re = _re.compile(r"^(addappid|addtoken|adddepot)\s*\(", _re.I)
         if provider_text:
             for raw in provider_text.splitlines():
@@ -1162,7 +1336,6 @@ def _bridge_download_missing_dlc(bridge, parent_appid, source="auto"):
                 if line not in existing_norm:
                     lines.append(line)
                     existing_norm.add(line)
-                    appended += 1
         # Guarantee every store-listed missing DLC app id is announced even
         # if the provider Lua omitted it.
         for did in missing:
@@ -1170,7 +1343,28 @@ def _bridge_download_missing_dlc(bridge, parent_appid, source="auto"):
             if line not in existing_norm:
                 lines.append(line)
                 existing_norm.add(line)
-                appended += 1
+        merged_text = "\n".join(lines).rstrip() + "\n"
+
+        # Resolve DLC depots + keys using now-merged Lua keys + bundled DB.
+        lua_keys = _keys_from_lua(merged_text)
+        dlc_candidates: dict = {}
+        try:
+            dlc_candidates = _fast_dlc_depot_candidates(
+                parent_appid, missing, lua_keys=lua_keys, include_keyless=False
+            )
+        except Exception as exc:
+            logger.debug("download_missing_dlc: DLC depot resolve failed: %s", exc)
+            dlc_candidates = {}
+        # Append any depot key lines that came from the bundled key DB and
+        # were not already present in the Lua.
+        for did, info in dlc_candidates.items():
+            key = str(info.get("key") or "")
+            if not key:
+                continue
+            line = f'addappid({did}, 1, "{key}")'
+            if line not in existing_norm:
+                lines.append(line)
+                existing_norm.add(line)
         merged_text = "\n".join(lines).rstrip() + "\n"
         try:
             lua_path.write_text(merged_text, encoding="utf-8")
@@ -1182,7 +1376,7 @@ def _bridge_download_missing_dlc(bridge, parent_appid, source="auto"):
         except Exception:
             pass
 
-        # Write any depot decryption keys carried by the provider Lua.
+        # Write depot decryption keys (provider Lua + DLC depot keys).
         try:
             parsed = parse_lua_contents(merged_text, lua_path, app_id_hint=parent_appid)
             if parsed is not None:
@@ -1190,6 +1384,20 @@ def _bridge_download_missing_dlc(bridge, parent_appid, source="auto"):
                 ConfigVDFWriter(steam).add_decryption_keys_to_config(parsed)
         except Exception as exc:
             logger.debug("download_missing_dlc: config.vdf key merge failed: %s", exc)
+
+        # Prepare DLC depot manifests + update-pending parent ACF.  Steam
+        # downloads the DLC files from the prepared depots.
+        saved_manifests = 0
+        if dlc_candidates:
+            emit("Preparing DLC depot manifests…", 72)
+            try:
+                _ensure_dlc_depot_manifests(steam, parent_appid, dlc_candidates)
+                saved_manifests = sum(
+                    1 for info in dlc_candidates.values() if info.get("manifest")
+                )
+                _patch_parent_acf_pending_update(steam, parent_appid, dlc_candidates)
+            except Exception as exc:
+                logger.debug("download_missing_dlc: depot manifest prep failed: %s", exc)
 
         emit("Registering DLC with SLSsteam…", 85)
         try:
@@ -1229,10 +1437,15 @@ def _bridge_download_missing_dlc(bridge, parent_appid, source="auto"):
             logger.warning("download_missing_dlc: SLSsteam registration failed: %s", exc)
 
         emit("Complete", 100)
+        depot_note = (
+            f", {saved_manifests} depot manifest(s) prepared — Steam downloads the files"
+            if dlc_candidates else ""
+        )
         return (
             True,
             f"Added {len(missing)} missing DLC via SteaMidra"
-            + (" (from provider Lua)" if provider_text else " (appid-only fallback)"),
+            + (" (from provider Lua)" if provider_text else " (from local depot data)")
+            + depot_note,
             len(missing),
         )
 

@@ -477,7 +477,7 @@ class StorePluginService(QObject):
                 job = self._jobs.get(app_id)
                 if job is not None:
                     job["state"] = "running"
-                    job["message"] = "Starting download…"
+                    job["message"] = "Preparing depots…"
                     job["updated_at"] = time.time()
             if self._bridge is not None and hasattr(
                 self._bridge, "download_game_with_source"
@@ -514,12 +514,17 @@ class StorePluginService(QObject):
                 job = self._jobs.get(parent_id)
                 if job is not None:
                     job["state"] = "running"
-                    job["message"] = "Fetching DLC via providers…"
+                    job["message"] = "Preparing DLC depots…"
                     job["updated_at"] = time.time()
             if self._bridge is not None and hasattr(
                 self._bridge, "download_missing_dlc"
             ):
-                self._bridge.download_missing_dlc(parent_id, source or "auto")
+                try:
+                    self._bridge.download_missing_dlc(
+                        parent_id, source or "auto", dlc_ids_json or ""
+                    )
+                except TypeError:
+                    self._bridge.download_missing_dlc(parent_id, source or "auto")
             else:
                 raise RuntimeError("Missing-DLC bridge is not available")
         except Exception as exc:

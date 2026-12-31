@@ -1,3 +1,12 @@
+## 2.8.7
+
+### Improved
+
+* **Add games and DLC to the library instantly** — the store-page and library-page add flows now prepare only the Lua, depot keys and depot manifests, then mark the ACF update-required so Steam downloads the game content itself. SteaMidra no longer pulls game files (DDMod/native CDN) during an add, so adding no longer waits for a full multi-GB download.
+* **DLC adds prepare depots only** — store/library DLC buttons reuse the already-known missing DLC list, resolve depot keys from the existing Lua/bundled database, fetch only DLC depot manifests, patch the parent ACF as update-required, and leave the DLC content download to Steam. The DLC Check modal path also no longer downloads DLC files.
+* **Tighter store-page button spacing** — the injected "Add Via SteaMidra" button now sits 2px from the Add to Cart button instead of 8px.
+* **Release assets** — the GitHub Actions release workflow now attaches the `.AppImage` directly alongside the Linux zip and Windows files.
+
 ## 2.8.6
 
 ### Fixed
