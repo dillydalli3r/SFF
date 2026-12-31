@@ -211,8 +211,10 @@ window.Components = (function() {
         item.className = 'download-item';
         item.dataset.id = download.id || '';
 
+        var showProgress = !download.no_progress &&
+            download.progress !== undefined && download.progress !== null;
         var progressHtml = '';
-        if (download.progress !== undefined && download.progress !== null) {
+        if (showProgress) {
             progressHtml =
                 '<div class="download-progress-bar">' +
                     '<div class="download-progress-fill" style="width:' + download.progress + '%"></div>' +
@@ -220,7 +222,7 @@ window.Components = (function() {
         }
 
         var statusText = download.status || 'Pending';
-        if (download.progress !== undefined) {
+        if (showProgress) {
             statusText += ' — ' + Math.round(download.progress) + '%';
         }
 

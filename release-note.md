@@ -1,6 +1,5 @@
-SteaMidra 2.8.7
+SteaMidra 2.8.8
 
-* Adding games and DLC to the library is now near-instant: SteaMidra only prepares the Lua, depot decryption keys and depot manifests, then marks the app update-required so Steam downloads the game files itself. No more waiting on a full game download during "Add Via SteaMidra" or DLC add.
-* DLC adds reuse the known missing-DLC list, resolve depot keys locally/bundled where possible, fetch only the needed DLC depot manifests, patch the parent ACF for a pending Steam update, and skip all content downloads (including the DLC Check modal path).
-* The injected store-page "Add Via SteaMidra" button now sits right next to Add to Cart with a tighter 2px gap.
-* GitHub release assets now include the `.AppImage` directly alongside the Linux zip and Windows downloads.
+* Fixed 0 B installs (e.g. Detroit: Become Human): depot-only adds now write the selected depots (manifest GID + size) into `InstalledDepots` while keeping the ACF Update Required. Steam verifies the expected files against disk and downloads the missing game content instead of finishing with "no changes" and 0 B.
+* Local `.lua`/`.zip` imports now only prepare depot manifests/keys and write the pending ACF; importing Lua files is near-instant and Steam handles the content download.
+* Lua/depot add & import tasks no longer show progress bars or meaningless percentages in Downloads — the UI shows status text only; bulk/backup/restart events stay out of Downloads, completion updates the right app row, and a single dropped Lua no longer shows an aggregate progress bar.

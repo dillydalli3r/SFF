@@ -115,8 +115,14 @@
     function _renderAggregate(processed, total) {
         if (typeof processed === 'number') aggregateProcessed = processed;
         if (typeof total === 'number' && total > 0) aggregateTotal = total;
+        var bar = _$('aggregate-progress');
         var label = _$('aggregate-progress-label');
         var fill = _$('aggregate-progress-fill');
+        // A single tiny Lua import doesn't need a progress bar.
+        if (bar) {
+            if (aggregateTotal <= 1) _hide(bar);
+            else _show(bar);
+        }
         if (label) {
             label.textContent = aggregateProcessed + ' / ' + aggregateTotal;
         }
@@ -294,6 +300,7 @@
             // before the bridge sends its first progress event.
             aggregateTotal += out.kept.length;
             _renderAggregate(aggregateProcessed, aggregateTotal);
+            if (aggregateTotal <= 1) _hide('aggregate-progress');
             // Read each accepted file's content and ship a JSON list of
             // {name, content_b64} blobs to the bridge. file.path is
             // unreliable in current Chromium, so we send bytes instead.

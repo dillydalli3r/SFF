@@ -213,17 +213,18 @@ def lookup_game_name_fast(app_id: str, app_info: dict | None = None) -> str:
     return name or f"App {app_id}"
 
 
-def download_lua_game_linux(parsed, lib_path, steam_path, *, app_info=None,
-                            game_name=None, print_fn=None, progress_cb=None) -> dict:
-    """Download Linux depots for a parsed local Lua/manifest bundle.
+def prepare_lua_depots(parsed, lib_path, steam_path, *, app_info=None,
+                       game_name=None, print_fn=None, progress_cb=None) -> dict:
+    """Prepare a local Lua import without downloading game content.
 
-    Uses the bundled native CDN downloader (and DepotDownloaderMod fallback),
-    selecting only depots matching the host OS. Returns the metadata needed to
-    write a truthful ACF after download.
+    Resolves only the selected depots' manifest GIDs and fetches the tiny
+    `.manifest` files into Steam's depotcache.  The ACF is later written in
+    update-required state so Steam verifies/downloads the actual game files.
     """
     out = {
         "ok": False,
         "size_on_disk": 0,
+        "total_size": 0,
         "selected_depots": [],
         "buildid": "0",
         "depot_sizes": {},
@@ -233,16 +234,12 @@ def download_lua_game_linux(parsed, lib_path, steam_path, *, app_info=None,
     }
     log = print_fn or (lambda *a, **k: None)
     try:
-        from sff.downloads.depot_downloader import run_download, filter_depots_by_os
-    except Exception as exc:
-        logger.warning("Linux downloader unavailable: %s", exc)
-        return out
-    try:
         if parsed is None or not getattr(parsed, "depots", None):
             return out
         appid = str(parsed.app_id)
         if not app_info:
             app_info = fetch_app_info_fast(appid)
+        app_info = app_info if isinstance(app_info, dict) else {}
         name = str(game_name or (app_info.get("common", {}) or {}).get("name") or "")
         if not name:
             name = lookup_game_name_fast(appid, app_info)
@@ -255,63 +252,43 @@ def download_lua_game_linux(parsed, lib_path, steam_path, *, app_info=None,
             for dp in parsed.depots
             if getattr(dp, "decryption_key", "")
         }
-        if not keyed:
-            return out
         depots_meta = app_info.get("depots", {}) if isinstance(app_info, dict) else {}
         if not isinstance(depots_meta, dict):
             depots_meta = {}
+        from sff.core.storage.vdf import resolve_existing_installdir
+        out["installdir"] = resolve_existing_installdir(lib_path, appid, name)
+        if not keyed:
+            # Appid-only Lua (DLC/soundtrack): nothing to prepare besides the Lua.
+            out["ok"] = True
+            return out
+
+        from sff.downloads.depot_downloader import filter_depots_by_os
         keyed_ids = list(keyed.keys())
-        depots_meta_for_os = (app_info.get("depots", {}) if isinstance(app_info, dict) else {})
         known_keyed = [
             d for d in keyed_ids
-            if isinstance(depots_meta_for_os.get(d), dict)
+            if isinstance(depots_meta.get(d), dict)
         ]
+        target_os = "linux" if sys.platform.startswith("linux") else "windows"
         selected = filter_depots_by_os(
-            keyed_ids, app_info or {}, print_fn=log, os_name="linux"
+            keyed_ids, app_info or {}, print_fn=log, os_name=target_os
         )
-        download_os = "all"
-        # If the main app only ships Windows/macOS depots because it runs via
-        # Proton, the strict Linux filter can leave only DLC/OST depots (or
-        # nothing). Fall back to Windows depots (Proton) when no known Linux
-        # depot survived instead of downloading the wrong files.
-        if known_keyed and not any(d in known_keyed for d in selected):
+        # Proton fallback on Linux: use Windows depots when no native Linux
+        # depot exists for this game.
+        if target_os == "linux" and known_keyed and not any(
+            d in known_keyed for d in selected
+        ):
             relaxed = filter_depots_by_os(
                 keyed_ids, app_info or {}, print_fn=log, os_name="windows"
             )
             if any(d in known_keyed for d in relaxed):
                 selected = relaxed
             else:
-                selected = keyed_ids
+                selected = list(known_keyed)
         if not selected:
             selected = keyed_ids
-        # Only install depots that belong to the main app when app metadata is
-        # available. Keyless addappid packs often bundle separate DLC/OST app
-        # depots; putting those in the main game's ACF makes Steam think the
-        # install is outdated and delete those files on its next update pass.
         if known_keyed:
-            selected = [d for d in selected if d in known_keyed]
-        if not selected:
-            selected = list(known_keyed) if known_keyed else keyed_ids
-
-        # The native downloader installs every file in the selected OS
-        # depot's manifest (including Linux Unity Managed/*.dll files).  The
-        # download_os value is retained as metadata only.
-        selected_known = [d for d in selected if d in known_keyed]
-        selected_oslists = []
-        for did in selected_known:
-            meta = depots_meta.get(did, {})
-            cfg = meta.get("config", {}) if isinstance(meta, dict) else {}
-            oslist = str(cfg.get("oslist", "") or "").strip().lower() if isinstance(cfg, dict) else ""
-            if oslist:
-                selected_oslists.append(oslist)
-        if any("linux" in x for x in selected_oslists):
-            download_os = "linux"
-        elif any("windows" in x for x in selected_oslists):
-            download_os = "windows"
-        elif selected_known:
-            # Shared depot (no oslist) — don't strip platform binaries.
-            download_os = "all"
-        out["download_os"] = download_os
+            narrowed = [d for d in selected if d in known_keyed]
+            selected = narrowed or list(known_keyed)
         out["selected_depots"] = selected
 
         manifests_all = dict(getattr(parsed, "manifest_overrides", {}) or {})
@@ -321,10 +298,6 @@ def download_lua_game_linux(parsed, lib_path, steam_path, *, app_info=None,
             staging = manifests_staging_dir()
         except Exception:
             staging = None
-
-        # Discover manifests already present on disk: staging + every Steam
-        # depotcache. This lets re-imports / post-update imports reuse cached
-        # manifests instead of re-fetching them. Pick the newest file per depot.
         cache_dirs = []
         if staging is not None:
             cache_dirs.append(staging)
@@ -362,13 +335,47 @@ def download_lua_game_linux(parsed, lib_path, steam_path, *, app_info=None,
                 continue
         for did, (_mt, gid) in newest.items():
             manifests_all.setdefault(did, gid)
-        manifests_selected = {d: manifests_all[d] for d in selected if d in manifests_all}
+
+        # Fill missing manifest GIDs from fast HTTP/cache appinfo only.
+        missing_ids = [d for d in selected if not str(manifests_all.get(d) or "").isdigit()]
+        if missing_ids:
+            try:
+                from sff.manifest.depot_history import get_current_manifests_for_app
+                current = get_current_manifests_for_app(appid, timeout=2.5) or {}
+                for did in missing_ids:
+                    if str(current.get(did) or "").isdigit():
+                        manifests_all[did] = str(current[did])
+            except Exception as exc:
+                logger.debug("prepare_lua_depots: fast manifest lookup failed: %s", exc)
+
+        manifests_selected = {
+            d: str(manifests_all[d]) for d in selected
+            if str(manifests_all.get(d) or "").isdigit()
+        }
         out["manifests"] = manifests_selected
 
-        # Only report the latest build ID when the manifests we actually
-        # installed match Steam's latest public manifests. For older pinned
-        # manifests keep buildid 0 so Steam detects the update and downloads it
-        # (instead of falsely thinking the install is already up to date).
+        # Fetch only the manifest files (no content download).
+        if manifests_selected:
+            try:
+                from types import SimpleNamespace
+                from sff.manifest.downloader import ManifestDownloader
+                downloader = ManifestDownloader(None, Path(steam_path))
+                fake_lua = SimpleNamespace(
+                    app_id=appid,
+                    depots=[
+                        SimpleNamespace(
+                            depot_id=d,
+                            decryption_key=str(keyed.get(d, {}).get("key") or ""),
+                        )
+                        for d in manifests_selected
+                    ],
+                )
+                downloader.download_manifests_parallel(
+                    fake_lua, auto_manifest=False, manifest_override=manifests_selected
+                )
+            except Exception as exc:
+                logger.debug("prepare_lua_depots: manifest fetch failed: %s", exc)
+
         buildid = "0"
         try:
             b = ((depots_meta.get("branches") or {}).get("public") or {}).get("buildid")
@@ -376,23 +383,7 @@ def download_lua_game_linux(parsed, lib_path, steam_path, *, app_info=None,
                 buildid = str(b)
         except Exception:
             pass
-        if buildid != "0" and selected_known:
-            for did in selected_known:
-                try:
-                    meta = depots_meta.get(did, {}) or {}
-                    pub = ((meta.get("manifests") or {}).get("public") or {})
-                    pub_gid = str(pub.get("gid") or "") if isinstance(pub, dict) else str(pub or "")
-                    used_gid = str(manifests_all.get(did) or "")
-                    if pub_gid and used_gid and used_gid != pub_gid:
-                        buildid = "0"
-                        break
-                except Exception:
-                    continue
         out["buildid"] = buildid
-
-        from sff.core.storage.vdf import resolve_existing_installdir
-        installdir = resolve_existing_installdir(lib_path, appid, name)
-        out["installdir"] = installdir
 
         for did in selected:
             try:
@@ -403,56 +394,58 @@ def download_lua_game_linux(parsed, lib_path, steam_path, *, app_info=None,
                 sz = None
             if str(sz).isdigit():
                 out["depot_sizes"][did] = int(sz)
+        out["total_size"] = sum(out["depot_sizes"].values())
+        out["size_on_disk"] = 0
 
-        game_data = {
-            "appid": appid,
-            "game_name": name,
-            "installdir": installdir,
-            "buildid": buildid,
-            "depots": keyed,
-            "manifests": manifests_selected,
-        }
-        ok, size_on_disk = run_download(
-            game_data, selected, lib_path, steam_path,
-            print_fn=log, os_name=download_os,
-            progress_cb=progress_cb,
-        )
-        out["ok"] = bool(ok)
-        out["size_on_disk"] = int(size_on_disk or 0)
-
-        # Ensure manifests exist in all depotcache locations Steam/SLSsteam read.
+        # Mirror manifest files into every depotcache location Steam reads.
         if manifests_selected:
             try:
                 import shutil as _shutil
-                src_dir = Path(steam_path) / "depotcache"
-                dirs = [
-                    Path(steam_path) / "depotcache",
-                    Path(lib_path) / "depotcache",
-                    Path(steam_path) / "steamapps" / "depotcache",
-                    Path(steam_path) / "config" / "depotcache",
+                from sff.steam_tools_compat import sync_manifest_to_config_depotcache
+                steam_root = Path(steam_path)
+                lib_root = Path(lib_path)
+                dest_dirs = [
+                    steam_root / "depotcache",
+                    steam_root / "config" / "depotcache",
+                    steam_root / "steamapps" / "depotcache",
+                    lib_root / "depotcache",
+                    lib_root / "steamapps" / "depotcache",
                 ]
                 for did, mid in manifests_selected.items():
                     fname = f"{did}_{mid}.manifest"
-                    candidates = [src_dir / fname]
-                    if staging is not None:
-                        candidates.insert(0, staging / fname)
-                    for dst_dir in dirs:
+                    candidates = [cdir / fname for cdir in cache_dirs]
+                    for dst_dir in dest_dirs:
                         dst_dir.mkdir(parents=True, exist_ok=True)
-                        if (dst_dir / fname).exists():
+                        dst = dst_dir / fname
+                        if dst.exists():
                             continue
                         for src in candidates:
                             try:
                                 if src.exists():
-                                    _shutil.copy2(src, dst_dir / fname)
+                                    _shutil.copy2(src, dst)
                                     break
                             except Exception:
                                 pass
-            except Exception:
-                pass
+                    root_mf = steam_root / "depotcache" / fname
+                    if root_mf.exists():
+                        sync_manifest_to_config_depotcache(steam_root, root_mf)
+            except Exception as exc:
+                logger.debug("prepare_lua_depots: manifest sync failed: %s", exc)
+
+        out["ok"] = bool(manifests_selected)
         return out
     except Exception as exc:
-        logger.exception("download_lua_game_linux failed: %s", exc)
+        logger.exception("prepare_lua_depots failed: %s", exc)
         return out
+
+
+def download_lua_game_linux(parsed, lib_path, steam_path, *, app_info=None,
+                            game_name=None, print_fn=None, progress_cb=None) -> dict:
+    """Backward-compatible alias for the depot-only local import prep."""
+    return prepare_lua_depots(
+        parsed, lib_path, steam_path,
+        app_info=app_info, game_name=game_name, print_fn=print_fn,
+    )
 
 
 class BulkImportQueue:
@@ -762,22 +755,26 @@ class BulkImportQueue:
         except Exception:
             pass
 
-        # Linux: fetch the actual game depots through the native CDN
-        # downloader / DDMod so a local-Lua import is really installed, not
-        # just a library entry with no files.
+        # Linux: prepare only depot manifests/keys. Steam downloads the game
+        # files itself after the update-required ACF is written.
         dl_result = None
         if sys.platform.startswith("linux"):
-            self._emit_progress(item, "Downloading game files")
+            self._emit_progress(item, "Preparing depot manifests")
             try:
-                dl_result = download_lua_game_linux(
+                dl_result = prepare_lua_depots(
                     parsed, lib_path, steam_path,
                     app_info=app_info,
                     game_name=game_name,
-                    print_fn=lambda msg: logger.info("[download] %s", str(msg).strip()),
+                    print_fn=lambda msg: logger.info("[depots] %s", str(msg).strip()),
                 )
             except Exception as exc:
-                logger.warning("Linux download failed for %s: %s", app_id, exc)
+                logger.warning("Linux depot prep failed for %s: %s", app_id, exc)
                 dl_result = None
+            if dl_result is not None and not dl_result.get("ok"):
+                result.ok = False
+                result.failing_step = "depots"
+                result.reason = "Could not resolve depot manifests (see log for details)"
+                return result
 
         # Shared ACF + library entry steps run on every platform.
         self._emit_progress(item, "Writing ACF")
@@ -786,10 +783,11 @@ class BulkImportQueue:
         if dl_result is not None:
             acf_kwargs = dict(
                 manifest_override=dl_result.get("manifests") or None,
-                buildid=dl_result.get("buildid") or "0",
-                size_on_disk=dl_result.get("size_on_disk") or 0,
+                buildid="0",
+                size_on_disk=0,
                 depot_sizes=dl_result.get("depot_sizes") or None,
-                state_flags="4" if dl_result.get("ok") else "2",
+                state_flags="2",
+                pending_download=True,
                 game_name=dl_result.get("game_name") or game_name or None,
             )
         try:
@@ -841,8 +839,8 @@ class BulkImportQueue:
 
         if dl_result is not None and not dl_result.get("ok"):
             result.ok = False
-            result.failing_step = "download"
-            result.reason = "Game files failed to download (see log for details)"
+            result.failing_step = "depots"
+            result.reason = "Could not resolve depot manifests (see log for details)"
             return result
 
         return result
@@ -966,7 +964,7 @@ class BulkImportQueue:
             "status": step,
             "processed": processed,
             "total": total,
-            "progress": int(round(100 * processed / total)) if total else 0,
+            "no_progress": True,
         }
         if item.kind == "lua" and item.parsed_lua is not None:
             payload["app_id"] = str(item.parsed_lua.app_id)

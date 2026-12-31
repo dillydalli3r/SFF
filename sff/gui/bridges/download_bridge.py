@@ -152,9 +152,9 @@ def _bridge_download_game_fastest(bridge, app_id):
         bridge._emit_task_result("download_fastest", False, f"Invalid App ID: '{app_id}'")
         return
     def _do():
-        bridge.download_progress.emit(json.dumps({
+        _emit_quick_progress(bridge, {
             "app_id": app_id, "status": "Starting", "progress": 0
-        }))
+        })
 
         if sys.platform == "win32":
             return _bridge_run_windows_fastest(bridge, app_id)
@@ -170,6 +170,7 @@ def _bridge_download_game_fastest(bridge, app_id):
             success,
             f"Download {'completed' if success else 'failed'} for App {app_id}",
             app_id=app_id,
+            no_progress=True,
         )
 
     bridge._run_async(_do, on_done=_on_done)
@@ -184,9 +185,9 @@ def _bridge_download_game_with_source(bridge, app_id, source, request_update='0'
         bridge._emit_task_result("download_fastest", False, f"Invalid App ID: '{app_id}'")
         return
     def _do():
-        bridge.download_progress.emit(json.dumps({
+        _emit_quick_progress(bridge, {
             "app_id": app_id, "status": "Starting", "progress": 0
-        }))
+        })
         # Local source: bypass all API calls, import directly
         if source == "local":
             return _bridge_run_local_import(bridge, app_id, lua_path, manifest_folder)
@@ -221,6 +222,7 @@ def _bridge_download_game_with_source(bridge, app_id, source, request_update='0'
             message,
             app_id=app_id,
             is_windows=sys.platform == "win32",
+            no_progress=True,
         )
 
     bridge._run_async(_do, on_done=_on_done)
@@ -228,34 +230,43 @@ def _bridge_download_game_with_source(bridge, app_id, source, request_update='0'
 
 # ── Internal pipeline helpers ─────────────────────────────────────────
 
+def _emit_quick_progress(bridge, payload):
+    """Emit status for quick depot/Lua metadata tasks without a progress bar."""
+    if isinstance(payload, dict):
+        payload = dict(payload)
+        payload["no_progress"] = True
+        payload.pop("progress", None)
+    bridge.download_progress.emit(json.dumps(payload))
+
+
 def _bridge_run_local_import(bridge, app_id, lua_path, manifest_folder=''):
-    """Import a local Lua/archive without any provider API calls.
-    Extracts lua + manifests, installs to Steam, writes ACF, registers library entry."""
+    """Import a local Lua/archive without provider APIs or content downloads.
+
+    Installs the Lua, decryption keys and depot manifests, then writes an
+    update-required ACF so Steam downloads the game files itself.
+    """
+    def _emit(status_text, pct=None):
+        _emit_quick_progress(bridge, {"app_id": app_id, "status": status_text})
+
     try:
         from pathlib import Path as _Path
         from sff.lua.manager import parse_lua_contents
         from sff.steam_tools_compat import install_lua_to_steam
         from sff.lua.writer import ACFWriter, ConfigVDFWriter
         from sff.core.storage.vdf import ensure_library_has_app
+        from sff.gui.bulk_import import prepare_lua_depots
 
         steam_path = bridge._steam_path
         dest = _Path(bridge._active_library) if bridge._active_library else steam_path
         lua_file = _Path(lua_path) if lua_path else None
         if not steam_path or not dest:
-            bridge.download_progress.emit(json.dumps({
-                "app_id": app_id, "status": "Error: No Steam path/library selected", "progress": 0
-            }))
+            _emit("Error: No Steam path/library selected")
             return False
         if not lua_file or not lua_file.exists():
-            bridge.download_progress.emit(json.dumps({
-                "app_id": app_id, "status": f"Error: Lua file not found: {lua_path}", "progress": 0
-            }))
+            _emit(f"Error: Lua file not found: {lua_path}")
             return False
 
-        bridge.download_progress.emit(json.dumps({
-            "app_id": app_id, "status": "Extracting local Lua...", "progress": 10
-        }))
-
+        _emit("Reading local Lua…")
         lua_install_file = lua_file
         if lua_file.suffix.lower() in (".zip", ".rar", ".7z"):
             _dc = (steam_path / "depotcache") if steam_path else None
@@ -264,18 +275,14 @@ def _bridge_run_local_import(bridge, app_id, lua_path, manifest_folder=''):
                 lua_file, decode=True, depotcache=_dc
             )
             if not lua_text:
-                bridge.download_progress.emit(json.dumps({
-                    "app_id": app_id, "status": "Error: Could not find .lua file inside archive", "progress": 0
-                }))
+                _emit("Error: Could not find .lua file inside archive")
                 return False
         else:
             lua_text = lua_file.read_text(encoding="utf-8", errors="replace")
             lua_hint = lua_file.stem
         parsed = parse_lua_contents(lua_text, lua_file, app_id_hint=lua_hint)
         if not parsed:
-            bridge.download_progress.emit(json.dumps({
-                "app_id": app_id, "status": "Error: Failed to parse Lua", "progress": 0
-            }))
+            _emit("Error: Failed to parse Lua")
             return False
         actual_app_id = str(parsed.app_id)
         try:
@@ -306,7 +313,7 @@ def _bridge_run_local_import(bridge, app_id, lua_path, manifest_folder=''):
             pass
         _auto_update_was_registered = _bridge_auto_update_was_registered(bridge, actual_app_id)
 
-        # Copy manifests from manifest_folder if provided
+        # Copy manifests from manifest_folder if provided (local operation only).
         if manifest_folder:
             import shutil as _shutil
             from sff.core.utils import manifests_staging_dir
@@ -315,76 +322,55 @@ def _bridge_run_local_import(bridge, app_id, lua_path, manifest_folder=''):
             depotcache.mkdir(parents=True, exist_ok=True)
             mf_path = _Path(manifest_folder)
             if mf_path.exists() and mf_path.is_dir():
-                bridge.download_progress.emit(json.dumps({
-                    "app_id": app_id, "status": "Staging manifests...", "progress": 20
-                }))
+                _emit("Staging manifests…")
                 for mf in mf_path.glob("*.manifest"):
                     _shutil.copy2(mf, staging / mf.name)
                     _shutil.copy2(mf, depotcache / mf.name)
 
-        bridge.download_progress.emit(json.dumps({
-            "app_id": app_id, "status": "Installing Lua to Steam", "progress": 30
-        }))
+        _emit("Installing Lua to Steam…")
         install_lua_to_steam(steam_path, actual_app_id, lua_install_file)
         _bridge_apply_auto_update_default(bridge, actual_app_id, _auto_update_was_registered)
 
-        bridge.download_progress.emit(json.dumps({
-            "app_id": app_id, "status": "Writing decryption keys", "progress": 40
-        }))
+        _emit("Writing decryption keys…")
         ConfigVDFWriter(steam_path).add_decryption_keys_to_config(parsed)
 
-        bridge.download_progress.emit(json.dumps({
-            "app_id": app_id, "status": "Registering app ID", "progress": 60
-        }))
         if hasattr(bridge._ui, "app_list_man") and bridge._ui.app_list_man:
             bridge._ui.app_list_man.add_ids(parsed)
 
         dl_result = None
         if sys.platform.startswith("linux"):
-            bridge.download_progress.emit(json.dumps({
-                "app_id": app_id, "status": "Downloading game files", "progress": 65
-            }))
+            _emit("Preparing depot manifests…")
             try:
-                from sff.gui.bulk_import import download_lua_game_linux
-
-                def _linux_dl_progress(frac):
-                    bridge.download_progress.emit(json.dumps({
-                        "app_id": app_id,
-                        "status": "Downloading game files…",
-                        "progress": 65 + int(max(0.0, min(1.0, float(frac))) * 20),
-                    }))
-
-                dl_result = download_lua_game_linux(
+                dl_result = prepare_lua_depots(
                     parsed, dest, steam_path,
                     app_info=app_info, game_name=_gn,
-                    print_fn=lambda msg: logger.info("[download] %s", str(msg).strip()),
-                    progress_cb=_linux_dl_progress,
+                    print_fn=lambda msg: logger.info("[depots] %s", str(msg).strip()),
                 )
             except Exception as exc:
-                logger.warning("local import download failed: %s", exc)
+                logger.warning("local import depot prep failed: %s", exc)
                 dl_result = None
+            if dl_result is not None and not dl_result.get("ok"):
+                _emit("Error: Could not resolve depot manifests (see log)")
+                return False
 
-        bridge.download_progress.emit(json.dumps({
-            "app_id": app_id, "status": "Writing ACF", "progress": 70
-        }))
+        _emit("Writing ACF…")
         acf = ACFWriter(dest)
         acf_kwargs = {}
         if dl_result is not None:
             acf_kwargs = dict(
                 manifest_override=dl_result.get("manifests") or None,
-                buildid=dl_result.get("buildid") or "0",
-                size_on_disk=dl_result.get("size_on_disk") or 0,
+                buildid="0",
+                size_on_disk=0,
                 depot_sizes=dl_result.get("depot_sizes") or None,
-                state_flags="4" if dl_result.get("ok") else "2",
+                state_flags="2",
+                pending_download=True,
                 game_name=dl_result.get("game_name") or _gn or None,
             )
         acf.write_acf(parsed, **acf_kwargs)
         if hasattr(acf, "patch_workshop_acf"):
             acf.patch_workshop_acf(parsed)
 
-        bridge.download_progress.emit(json.dumps({
-            "app_id": app_id, "status": "Registering library entry", "progress": 80
-        }))
+        _emit("Registering library entry…")
         ensure_library_has_app(steam_path, dest, actual_app_id)
         if sys.platform.startswith("linux"):
             try:
@@ -393,9 +379,8 @@ def _bridge_run_local_import(bridge, app_id, lua_path, manifest_folder=''):
             except Exception:
                 pass
 
-        # Register with SLSsteam LAST so a running Steam client hot-adds the
-        # app only after files + ACF are in place (otherwise Steam shows
-        # Install and a 0-depot update wipes the ACF).
+        # Register with SLSsteam last so a running Steam client hot-adds the
+        # app after the manifests + ACF are ready.
         if sys.platform == "linux" and not (
             hasattr(bridge._ui, "app_list_man") and bridge._ui.app_list_man
         ):
@@ -416,22 +401,14 @@ def _bridge_run_local_import(bridge, app_id, lua_path, manifest_folder=''):
                 return False
 
         if dl_result is not None and not dl_result.get("ok"):
-            bridge.download_progress.emit(json.dumps({
-                "app_id": app_id,
-                "status": "Error: Game files failed to download (see log)",
-                "progress": 0,
-            }))
+            _emit("Error: Could not resolve depot manifests (see log)")
             return False
 
-        bridge.download_progress.emit(json.dumps({
-            "app_id": app_id, "status": "Complete", "progress": 100
-        }))
+        _emit("Added to library — Steam will download the files")
         return True
     except Exception as exc:
         logger.exception("Local import failed: %s", exc)
-        bridge.download_progress.emit(json.dumps({
-            "app_id": app_id, "status": f"Error: {exc}", "progress": 0
-        }))
+        _emit(f"Error: {exc}")
         return False
 
 
@@ -449,9 +426,9 @@ def _bridge_run_windows_fastest(bridge, app_id, source='', request_update=False,
         lib_path = Path(bridge._active_library) if bridge._active_library else steam_path
 
         # Step 1: download lua
-        bridge.download_progress.emit(json.dumps({
+        _emit_quick_progress(bridge, {
             "app_id": app_id, "status": "Fetching Lua", "progress": 10
-        }))
+        })
         if source == "hubcap":
             selected_source = LuaEndpoint.HUBCAP
         elif source == "oureveryday":
@@ -483,7 +460,7 @@ def _bridge_run_windows_fastest(bridge, app_id, source='', request_update=False,
             # 10% forever. download_lua_direct returns None on timeout
             # against the Steam CM (30s ceiling) or any other source
             # error. The user can switch source and retry.
-            bridge.download_progress.emit(json.dumps({
+            _emit_quick_progress(bridge, {
                 "task": "download_fastest",
                 "app_id": app_id,
                 "status": (
@@ -492,7 +469,7 @@ def _bridge_run_windows_fastest(bridge, app_id, source='', request_update=False,
                     "provider (Hubcap / MidraEveryDay) and retry."
                 ),
                 "progress": 0,
-            }))
+            })
             return False
 
         saved_lua = saved_lua_root
@@ -504,9 +481,9 @@ def _bridge_run_windows_fastest(bridge, app_id, source='', request_update=False,
             pass
 
         # Step 2: parse lua
-        bridge.download_progress.emit(json.dumps({
+        _emit_quick_progress(bridge, {
             "app_id": app_id, "status": "Parsing Lua", "progress": 20
-        }))
+        })
         lua_contents = lua_path.read_text(encoding="utf-8", errors="replace")
         parsed = parse_lua_contents(lua_contents, lua_path)
         if not parsed:
@@ -550,9 +527,9 @@ def _bridge_run_windows_fastest(bridge, app_id, source='', request_update=False,
         _auto_update_was_registered = _bridge_auto_update_was_registered(bridge, app_id)
 
         # Step 4: register app ID for injection
-        bridge.download_progress.emit(json.dumps({
+        _emit_quick_progress(bridge, {
             "app_id": app_id, "status": "Registering app ID", "progress": 40
-        }))
+        })
         if hasattr(bridge._ui, 'app_list_man') and bridge._ui.app_list_man:
             try:
                 bridge._ui.app_list_man.add_ids(parsed)
@@ -560,9 +537,9 @@ def _bridge_run_windows_fastest(bridge, app_id, source='', request_update=False,
                 logger.warning("add_ids failed: %s", e)
 
         # Step 5: write decryption keys
-        bridge.download_progress.emit(json.dumps({
+        _emit_quick_progress(bridge, {
             "app_id": app_id, "status": "Writing decryption keys", "progress": 50
-        }))
+        })
         config_writer = ConfigVDFWriter(steam_path)
         try:
             config_writer.add_decryption_keys_to_config(parsed)
@@ -570,9 +547,9 @@ def _bridge_run_windows_fastest(bridge, app_id, source='', request_update=False,
             logger.warning("add_decryption_keys failed: %s", e)
 
         # Step 6: backup & install lua to Steam plugin dir
-        bridge.download_progress.emit(json.dumps({
+        _emit_quick_progress(bridge, {
             "app_id": app_id, "status": "Installing Lua to Steam", "progress": 60
-        }))
+        })
         try:
             install_lua_to_steam(steam_path, app_id, lua_path)
             _bridge_apply_auto_update_default(bridge, app_id, _auto_update_was_registered)
@@ -580,9 +557,9 @@ def _bridge_run_windows_fastest(bridge, app_id, source='', request_update=False,
             logger.warning("install_lua_to_steam failed: %s", e)
 
         # Step 7: write ACF + patch workshop ACF
-        bridge.download_progress.emit(json.dumps({
+        _emit_quick_progress(bridge, {
             "app_id": app_id, "status": "Writing ACF files", "progress": 70
-        }))
+        })
         acf_writer = ACFWriter(lib_path)
         try:
             acf_writer.write_acf(parsed)
@@ -595,9 +572,9 @@ def _bridge_run_windows_fastest(bridge, app_id, source='', request_update=False,
             logger.warning("patch_workshop_acf failed: %s", e)
 
         # Step 8: register in libraryfolders.vdf
-        bridge.download_progress.emit(json.dumps({
+        _emit_quick_progress(bridge, {
             "app_id": app_id, "status": "Registering in library", "progress": 80
-        }))
+        })
         try:
             ensure_library_has_app(steam_path, lib_path, app_id)
         except Exception as e:
@@ -607,9 +584,9 @@ def _bridge_run_windows_fastest(bridge, app_id, source='', request_update=False,
         # fast HTTP metadata only. Steam handles the actual content download.
 
         # Step 10: track in download manager
-        bridge.download_progress.emit(json.dumps({
+        _emit_quick_progress(bridge, {
             "app_id": app_id, "status": "Updating download tracker", "progress": 95
-        }))
+        })
         if hasattr(bridge._ui, 'download_manager') and bridge._ui.download_manager:
             try:
                 dl_id = bridge._ui.download_manager.track_external(
@@ -621,18 +598,18 @@ def _bridge_run_windows_fastest(bridge, app_id, source='', request_update=False,
                 logger.warning("download tracking failed: %s", e)
 
         # Step 11: done
-        bridge.download_progress.emit(json.dumps({
+        _emit_quick_progress(bridge, {
             "app_id": app_id,
             "status": "Added to library — Steam will download the files",
             "progress": 100
-        }))
+        })
         return True
 
     except Exception as e:
         logger.exception("Windows fastest download failed: %s", e)
-        bridge.download_progress.emit(json.dumps({
+        _emit_quick_progress(bridge, {
             "app_id": app_id, "status": f"Error: {e}", "progress": 0
-        }))
+        })
         return False
 
 
@@ -647,32 +624,32 @@ def _bridge_run_linux_fastest(bridge, app_id, source='', request_update=False, b
     # silently and the UI rendered 100% complete despite no work happening.
     sls_man = getattr(bridge._ui, "sls_man", None)
     if sls_man is None:
-        bridge.download_progress.emit(json.dumps({
+        _emit_quick_progress(bridge, {
             "app_id": app_id,
             "status": "SLSSteam not initialized — cannot proceed",
             "progress": 0,
             "error": True,
-        }))
+        })
         return False
 
     try:
         from sff.manifest.depot_history import get_current_manifests_for_app
         from sff.core.structs import MainReturnCode
 
-        bridge.download_progress.emit(json.dumps({
+        _emit_quick_progress(bridge, {
             "app_id": app_id, "status": "Resolving depot manifests…", "progress": 8
-        }))
+        })
         # Current public manifests from cached/fast appinfo only. Do NOT call
         # get_depots_for_app() here: its historical mirror scrape can wait
         # ~10s on a failing GitHub tree and blocks every add.
         manifest_override = get_current_manifests_for_app(app_id, timeout=2.5)
 
         def _progress(status_text, pct):
-            bridge.download_progress.emit(json.dumps({
+            _emit_quick_progress(bridge, {
                 "app_id": app_id,
                 "status": status_text,
                 "progress": pct,
-            }))
+            })
 
         from pathlib import Path as _Path
         lib_override = _Path(bridge._active_library) if bridge._active_library else bridge._steam_path
@@ -689,29 +666,29 @@ def _bridge_run_linux_fastest(bridge, app_id, source='', request_update=False, b
         )
 
         if result is MainReturnCode.LOOP_NO_PROMPT:
-            bridge.download_progress.emit(json.dumps({
+            _emit_quick_progress(bridge, {
                 "app_id": app_id,
                 "status": "Could not add app to Steam library",
                 "progress": 0,
                 "error": True,
-            }))
+            })
             return False
 
-        bridge.download_progress.emit(json.dumps({
+        _emit_quick_progress(bridge, {
             "app_id": app_id,
             "status": "Added to library — Steam will download the files",
             "progress": 100,
-        }))
+        })
         return True
 
     except Exception as e:
         logger.exception("Linux fastest download failed: %s", e)
-        bridge.download_progress.emit(json.dumps({
+        _emit_quick_progress(bridge, {
             "app_id": app_id,
             "status": f"Error: {e}",
             "progress": 0,
             "error": True,
-        }))
+        })
         return False
 
 
@@ -1069,9 +1046,9 @@ def _bridge_download_dlc_oureveryday(bridge, dlc_appid, parent_appid):
         steam = _Path(steam_path)
 
         def emit(status_text, pct):
-            bridge.download_progress.emit(_json.dumps({
+            _emit_quick_progress(bridge, {
                 "app_id": dlc_appid, "status": status_text, "progress": pct
-            }))
+            })
 
         emit("Resolving DLC depots…", 15)
         stplug = steam / "config" / "stplug-in"
@@ -1177,9 +1154,17 @@ def _bridge_download_dlc_oureveryday(bridge, dlc_appid, parent_appid):
     def _on_done(result):
         if isinstance(result, tuple):
             ok, msg = result
-            bridge._emit_task_result("download_dlc", ok, msg, dlc_app_id=dlc_appid, parent_app_id=parent_appid)
+            bridge._emit_task_result(
+                "download_dlc", ok, msg,
+                dlc_app_id=dlc_appid, parent_app_id=parent_appid,
+                no_progress=True,
+            )
         else:
-            bridge._emit_task_result("download_dlc", False, "DLC add failed", dlc_app_id=dlc_appid, parent_app_id=parent_appid)
+            bridge._emit_task_result(
+                "download_dlc", False, "DLC add failed",
+                dlc_app_id=dlc_appid, parent_app_id=parent_appid,
+                no_progress=True,
+            )
 
     bridge._run_async(_do, on_done=_on_done)
 
@@ -1218,11 +1203,11 @@ def _bridge_download_missing_dlc(bridge, parent_appid, source="auto", missing_id
             return (False, f"Internal error: {exc}", 0)
 
         def emit(status_text, pct):
-            bridge.download_progress.emit(_json.dumps({
+            _emit_quick_progress(bridge, {
                 "app_id": parent_appid,
                 "status": status_text,
                 "progress": pct,
-            }))
+            })
 
         def _keys_from_lua(text):
             keys = {}
@@ -1459,6 +1444,7 @@ def _bridge_download_missing_dlc(bridge, parent_appid, source="auto", missing_id
             ok,
             msg,
             app_id=parent_appid,
+            no_progress=True,
         )
 
     bridge._run_async(_do, on_done=_on_done)
@@ -2602,34 +2588,32 @@ def _bridge_import_local_lua(bridge, app_id, lua_path, manifest_folder=''):
                 bridge._ui.app_list_man.add_ids(parsed)
             dl_result = None
             if sys.platform.startswith("linux"):
+                _emit_quick_progress(bridge, {
+                    "app_id": app_id,
+                    "status": "Preparing depot manifests…",
+                })
                 try:
-                    from sff.gui.bulk_import import download_lua_game_linux
-
-                    def _linux_dl_progress2(frac):
-                        bridge.download_progress.emit(json.dumps({
-                            "app_id": app_id,
-                            "status": "Downloading game files…",
-                            "progress": 65 + int(max(0.0, min(1.0, float(frac))) * 20),
-                        }))
-
-                    dl_result = download_lua_game_linux(
+                    from sff.gui.bulk_import import prepare_lua_depots
+                    dl_result = prepare_lua_depots(
                         parsed, dest, steam_path,
                         app_info=app_info, game_name=_game_name,
-                        print_fn=lambda msg: logger.info("[download] %s", str(msg).strip()),
-                        progress_cb=_linux_dl_progress2,
+                        print_fn=lambda msg: logger.info("[depots] %s", str(msg).strip()),
                     )
                 except Exception as exc:
-                    logger.warning("local import download failed: %s", exc)
+                    logger.warning("local import depot prep failed: %s", exc)
                     dl_result = None
+                if dl_result is not None and not dl_result.get("ok"):
+                    return (False, "Could not resolve depot manifests (see log)")
             acf = ACFWriter(dest)
             acf_kwargs = {}
             if dl_result is not None:
                 acf_kwargs = dict(
                     manifest_override=dl_result.get("manifests") or None,
-                    buildid=dl_result.get("buildid") or "0",
-                    size_on_disk=dl_result.get("size_on_disk") or 0,
+                    buildid="0",
+                    size_on_disk=0,
                     depot_sizes=dl_result.get("depot_sizes") or None,
-                    state_flags="4" if dl_result.get("ok") else "2",
+                    state_flags="2",
+                    pending_download=True,
                     game_name=dl_result.get("game_name") or _game_name or None,
                 )
             acf.write_acf(parsed, **acf_kwargs)
@@ -2660,15 +2644,17 @@ def _bridge_import_local_lua(bridge, app_id, lua_path, manifest_folder=''):
                 except Exception as _sls_err:
                     return (False, f"SLSsteam registration failed: {_sls_err}")
             if dl_result is not None and not dl_result.get("ok"):
-                return (False, "Game files failed to download (see log)")
-            return (True, "Local Lua imported without API/DDMod")
+                return (False, "Could not resolve depot manifests (see log)")
+            return (True, "Lua imported — depots ready, Steam will download the files")
         except Exception as exc:
             logger.exception("import_local_lua failed: %s", exc)
             return (False, str(exc))
 
     def _on_done(result):
         ok, msg = result if isinstance(result, tuple) else (False, "Import failed")
-        bridge._emit_task_result("import_local_lua", ok, msg, app_id=app_id)
+        bridge._emit_task_result(
+            "import_local_lua", ok, msg, app_id=app_id, no_progress=True
+        )
 
     bridge._run_async(_do, on_done=_on_done)
 

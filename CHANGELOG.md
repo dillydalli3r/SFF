@@ -1,3 +1,11 @@
+## 2.8.8
+
+### Fixed / Improved
+
+* **Fixed depot-only adds installing as 0 B (e.g. Detroit: Become Human)** — pending ACFs now include the selected depots in `InstalledDepots` with their manifest GIDs and sizes while marked Update Required. Steam verifies those expected files against disk and downloads the missing content instead of reporting "no changes" and finishing as a 0 B install.
+* **Local Lua/archive imports are instant depot prep** — importing a `.lua`/`.zip` no longer downloads game files via DDMod/native CDN. It fetches only the tiny depot manifest files, writes an update-required ACF, and lets Steam download the game content (same flow as store-page adds).
+* **No progress bars for Lua/depot prep** — quick add/import/DLC metadata tasks now emit status-only updates (`no_progress`) so the Downloads page shows text instead of a meaningless percentage bar. Bulk-import, backup, and restart events no longer leak into Downloads, task completion matches the tracked app ID, and a single-Lua bulk import no longer shows an aggregate progress bar.
+
 ## 2.8.7
 
 ### Improved

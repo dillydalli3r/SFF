@@ -37,7 +37,11 @@ window.Downloads = (function() {
         Bridge.on('task_finished', function(json) {
             try {
                 var data = JSON.parse(json);
-                if (data.task && data.task.indexOf('download') !== -1) {
+                var finishId = data.app_id || data.dlc_app_id || data.id;
+                var tracked = finishId && _downloads[String(finishId)];
+                if (tracked) {
+                    _completeDownload(data);
+                } else if (data.task && data.task.indexOf('download') !== -1) {
                     _completeDownload(data);
                 }
             } catch(e) {}
@@ -83,13 +87,30 @@ window.Downloads = (function() {
         });
     }
 
+    function _isQuickTask(data) {
+        if (!data) return false;
+        if (data.no_progress === true) return true;
+        var t = String(data.task || '');
+        return t === 'download_fastest' || t === 'download_dlc' ||
+            t === 'download_dlc_batch' || t === 'import_local_lua';
+    }
+
     function _updateDownload(data) {
-        var id = data.id || data.app_id || 'unknown';
+        var task = String(data.task || '');
+        // Bulk import / backup / Steam restart events aren't download items.
+        if (task === 'bulk_import' || task === 'backup_progress' || data.file) return;
+        var id = data.id || data.app_id || '';
+        if (!id) return;
+        var quick = _isQuickTask(data) || data.progress === null ||
+            data.progress === undefined || data.progress < 0;
+        var progress = quick ? null : Number(data.progress);
+        var existing = _downloads[id] || {};
         _downloads[id] = {
             id: id,
-            name: data.name || ('App ' + id),
-            status: data.status || 'Downloading',
-            progress: data.progress || 0,
+            name: data.name || existing.name || ('App ' + id),
+            status: data.status || 'Working…',
+            progress: quick ? null : (isFinite(progress) ? progress : 0),
+            no_progress: quick,
             active: true,
             timestamp: Date.now()
         };
@@ -97,17 +118,21 @@ window.Downloads = (function() {
     }
 
     function _completeDownload(data) {
-        var id = data.task || data.app_id || 'unknown';
-        if (_downloads[id]) {
-            _downloads[id].active = false;
-            _downloads[id].status = data.success ? 'Completed' : 'Failed';
-            _downloads[id].progress = data.success ? 100 : _downloads[id].progress;
+        var id = data.app_id || data.dlc_app_id || data.id || data.task || 'unknown';
+        var existing = _downloads[id];
+        var quick = _isQuickTask(data) || (existing && existing.no_progress);
+        if (existing) {
+            existing.active = false;
+            existing.status = data.success ? 'Completed' : 'Failed';
+            existing.no_progress = !!quick;
+            existing.progress = quick ? null : (data.success ? 100 : existing.progress);
         } else {
             _downloads[id] = {
                 id: id,
                 name: data.message || id,
                 status: data.success ? 'Completed' : 'Failed',
-                progress: data.success ? 100 : 0,
+                progress: quick ? null : (data.success ? 100 : 0),
+                no_progress: !!quick,
                 active: false,
                 timestamp: Date.now()
             };
@@ -162,7 +187,8 @@ window.Downloads = (function() {
             listEl.innerHTML = '';
             items.forEach(function(item) {
                 var dl = _downloads[String(item.app_id)];
-                var progress = dl && typeof dl.progress === 'number' ? dl.progress : 0;
+                var showBar = !!(dl && !dl.no_progress && typeof dl.progress === 'number');
+                var progress = showBar ? dl.progress : 0;
                 var stateLabel = item.state;
                 var badgeClass = 'queue-badge-' + item.state;
                 var actions = '';
@@ -180,8 +206,10 @@ window.Downloads = (function() {
                         '<div class="download-name">' + Components.escapeHtml(item.name || ('App ' + item.app_id)) +
                         ' <span class="queue-state-badge ' + badgeClass + '">' + Components.escapeHtml(stateLabel) + '</span>' +
                         ' <span style="font-size:11px;opacity:0.65;">via ' + Components.escapeHtml(item.source) + '</span></div>' +
-                        '<div class="progress-bar" style="margin-top:4px;"><div class="progress-fill" style="width:' + Math.min(100, progress) + '%"></div></div>' +
-                        '<div style="font-size:11px;opacity:0.6;">' + Math.round(progress) + '%</div>' +
+                        (showBar
+                            ? '<div class="progress-bar" style="margin-top:4px;"><div class="progress-fill" style="width:' + Math.min(100, progress) + '%"></div></div>' +
+                              '<div style="font-size:11px;opacity:0.6;">' + Math.round(progress) + '%</div>'
+                            : '') +
                     '</div>' +
                     '<div class="download-actions" style="display:flex;gap:6px;align-items:center;">' + actions + '</div>';
                 listEl.appendChild(row);
