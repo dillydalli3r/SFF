@@ -1290,36 +1290,130 @@ def _bridge_get_app_version(bridge):
     return VERSION
 
 def _bridge_app_update_check(bridge, _arg=""):
-    """Return the current GitHub update status for the Settings button."""
-    try:
-        from sff.core.strings import VERSION
-        from sff.updater import Updater
-        is_newer, release = Updater.update_available()
-        if release is None:
-            return json.dumps({
+    """Async GitHub update check for the Settings Updates section.
+
+    Runs the GitHub request on a worker thread so the GUI never freezes, then
+    emits task_finished with task='app_update_check'.
+    """
+    def _do():
+        try:
+            from sff.core.strings import VERSION
+            from sff.updater import Updater, fetch_release_notes
+            is_newer, release = Updater.update_available()
+            if release is None:
+                return {
+                    "ok": False,
+                    "update_available": False,
+                    "current": VERSION,
+                    "latest": "",
+                    "message": "Could not fetch the latest release. Check your internet connection.",
+                }
+            latest = (release.get("tag_name") or "").strip()
+            notes = ""
+            if is_newer:
+                body = release.get("body")
+                notes = body if isinstance(body, str) and body.strip() else fetch_release_notes(latest)
+            return {
+                "ok": True,
+                "update_available": bool(is_newer),
+                "current": VERSION,
+                "latest": latest,
+                "release_url": release.get("html_url") or "",
+                "release_notes": notes,
+            }
+        except Exception as exc:
+            logger.warning("app_update_check failed: %s", exc)
+            return {
                 "ok": False,
                 "update_available": False,
-                "current": VERSION,
+                "current": "",
                 "latest": "",
-                "message": "Could not fetch the latest release.",
-            })
-        latest = (release.get("tag_name") or "").strip()
-        return json.dumps({
-            "ok": True,
-            "update_available": bool(is_newer),
-            "current": VERSION,
-            "latest": latest,
-            "release_url": release.get("html_url") or "",
-        })
-    except Exception as exc:
-        logger.warning("app_update_check failed: %s", exc)
-        return json.dumps({
-            "ok": False,
-            "update_available": False,
-            "current": "",
-            "latest": "",
-            "message": str(exc),
-        })
+                "message": str(exc),
+            }
+
+    def _on_done(result):
+        payload = {"task": "app_update_check"}
+        if isinstance(result, dict):
+            payload.update(result)
+        else:
+            payload.update({"ok": False, "message": "Update check failed"})
+        try:
+            bridge.task_finished.emit(json.dumps(payload))
+        except Exception:
+            pass
+
+    def _on_error(message):
+        try:
+            bridge.task_finished.emit(json.dumps({
+                "task": "app_update_check",
+                "ok": False,
+                "update_available": False,
+                "message": str(message),
+            }))
+        except Exception:
+            pass
+
+    bridge._run_async(_do, on_done=_on_done, on_error=_on_error)
+
+
+def _bridge_app_update_install(bridge, _arg=""):
+    """Async download + detached install of the latest release."""
+    def _do():
+        from sff.core.strings import VERSION
+        from sff.updater import Updater, apply_update
+        import os as _os
+        import time as _time
+
+        is_newer, release = Updater.update_available()
+        if release is None:
+            return {
+                "ok": False,
+                "message": "Could not fetch the latest release. Check your internet connection.",
+            }
+        if not is_newer:
+            return {
+                "ok": True,
+                "update_available": False,
+                "message": f"SteaMidra {VERSION} is already up to date.",
+            }
+
+        def _progress(payload):
+            data = dict(payload or {})
+            data["task"] = "app_update"
+            try:
+                bridge.task_finished.emit(json.dumps(data))
+            except Exception:
+                pass
+
+        result = apply_update(release, progress_cb=_progress)
+        if result.get("restarting"):
+            try:
+                bridge.task_finished.emit(json.dumps({
+                    "task": "app_update",
+                    "success": True,
+                    "message": result.get("message") or "Update installed. Restarting…",
+                }))
+            except Exception:
+                pass
+            _time.sleep(0.8)
+            _os._exit(0)
+        return result
+
+    def _on_done(result):
+        if not isinstance(result, dict):
+            result = {"ok": False, "message": "Update failed"}
+        ok = bool(result.get("ok"))
+        message = str(result.get("message") or ("Update complete." if ok else "Update failed."))
+        extra = {}
+        for key in ("update_available", "manual", "release_url"):
+            if key in result:
+                extra[key] = result[key]
+        bridge._emit_task_result("app_update", ok, message, **extra)
+
+    def _on_error(message):
+        bridge._emit_task_result("app_update", False, f"Update failed: {message}")
+
+    bridge._run_async(_do, on_done=_on_done, on_error=_on_error)
 
 def _bridge_get_disk_usage(bridge, path):
     """Return disk usage JSON {total, used, free} for the given path.

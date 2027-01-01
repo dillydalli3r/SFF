@@ -1,3 +1,14 @@
+## 2.8.10
+
+### Fixed
+
+* **App update section now works end-to-end** — Settings → Updates runs the GitHub check on a background thread (no GUI freeze), shows up-to-date/update-available feedback, prompts before downloading, reports download progress/install status, and uses a shared self-update flow for both the modern UI and classic Help → Check for updates.
+* **No more double update run** — removed the legacy `run_game_action check_updates` path that called `check_updates` twice and could mix CLI prompts with the web UI.
+* **Working platform installers** — packaged Windows builds download the update zip, swap files after exit, and relaunch; packaged Linux AppImages atomically replace themselves and relaunch, with the installer-script fallback for other Linux builds. Non-packaged/source checkouts now tell the user to download the release instead of trying to overwrite source files with a packaged archive.
+* **Startup update popup** — “Download Now” now runs the update on a background thread with proper error reporting instead of blocking the GUI thread through the CLI update prompt.
+* **Update check robustness** — GitHub requests have safe error handling/timeouts and reuse the release body for notes where available, avoiding an unnecessary second API call (and reducing rate-limit exposure).
+* **Reliable release builds** — `build_installer.bat` no longer pauses interactively when running under CI, and both release build jobs now have a 45-minute timeout so a hung build cannot stall the release pipeline.
+
 ## 2.8.9
 
 ### Improved

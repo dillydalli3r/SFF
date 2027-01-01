@@ -99,6 +99,7 @@ from sff.gui.bridges.game_bridge import (
 from sff.gui.bridges.misc_bridge import (
     _bridge__scan_installed_games,
     _bridge_app_update_check,
+    _bridge_app_update_install,
     _bridge_browse_custom_background_file,
     _bridge_browse_ddmod_download_folder,
     _bridge_browse_game_folder,
@@ -2193,9 +2194,12 @@ class WebBridge(QObject):
     @pyqtSlot(result=str)
     def get_app_version(self):
         return _bridge_get_app_version(self)
-    @pyqtSlot(str, result=str)
+    @pyqtSlot(str)
     def app_update_check(self, _arg=""):
         return _bridge_app_update_check(self, _arg)
+    @pyqtSlot(str)
+    def app_update_install(self, _arg=""):
+        return _bridge_app_update_install(self, _arg)
     @pyqtSlot(str, result=str)
     def get_disk_usage(self, path):
         return _bridge_get_disk_usage(self, path)

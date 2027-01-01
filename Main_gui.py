@@ -605,14 +605,53 @@ def main():
             skipped = get_setting(Settings.LAST_SKIPPED_VERSION) or ""
             if skipped == new_version:
                 return
-            notes = fetch_release_notes(new_version)
+            body = release.get("body")
+            notes = body if isinstance(body, str) and body.strip() else fetch_release_notes(new_version)
             from sff.gui.dialogs.self_update_dialog import SelfUpdateDialog
             dlg = SelfUpdateDialog(window, new_version, notes)
 
             def _do_download():
-                # Reuse the manual update flow from the Settings button.
+                # Run the packaged self-update on a background thread so the
+                # GUI stays responsive while the asset downloads.
                 try:
-                    ui.check_updates(ui.os_type)
+                    import threading as _t
+                    import time as _time
+                    import os as _os
+                    from sff.updater import apply_update
+
+                    def _worker():
+                        try:
+                            result = apply_update(release)
+                        except Exception as exc:
+                            logger.warning("Startup self-update failed: %s", exc)
+                            return
+                        if not isinstance(result, dict):
+                            return
+                        if result.get("restarting"):
+                            try:
+                                _time.sleep(0.8)
+                            except Exception:
+                                pass
+                            _os._exit(0)
+                        if not result.get("ok"):
+                            _msg = str(result.get("message") or "Update failed.")
+                            logger.warning("Startup self-update: %s", _msg)
+                            try:
+                                from PyQt6.QtWidgets import QMessageBox
+                                from sff.gui.gui_prompts import _on_gui_thread
+
+                                def _show_err():
+                                    QMessageBox.warning(window, "Update Failed", _msg)
+
+                                _on_gui_thread(_show_err)
+                            except Exception:
+                                pass
+
+                    _t.Thread(
+                        target=_worker,
+                        name="steamidra-self-update",
+                        daemon=True,
+                    ).start()
                 except Exception:
                     pass
 

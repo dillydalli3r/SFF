@@ -80,6 +80,20 @@ for a specific major/minor bump, increment the patch version (for example
    - The `Build & Release` GitHub Actions workflow is triggered by pushed
      `v*` tags. It builds the Linux AppImage + zip and Windows zip + installer,
      then creates the GitHub Release using `release-note.md` as the body.
+   - **Verify the release is actually being built/submitted**:
+     ```bash
+     gh run list --workflow=release.yml -L 3
+     ```
+     If no run appears for the new tag (tag-push triggering has occasionally
+     not queued the run), start the same build explicitly:
+     ```bash
+     gh workflow run release.yml --ref vX.Y.Z
+     ```
+     Then verify both `build-linux` and `build-windows` succeed and the release
+     exists with its assets:
+     ```bash
+     gh release view vX.Y.Z
+     ```
    - If push credentials are unavailable in the current environment, do not
      fake a release: commit and tag locally and clearly report the exact
      remaining push commands for the user to run.

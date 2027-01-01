@@ -1572,262 +1572,44 @@ class UI:
             pass
         release_url = resp.get("html_url") or RELEASE_PAGE_URL
         is_frozen = getattr(sys, "frozen", False)
-        assets = resp.get("assets") or []
-        download_url = None
-        asset_name = None
-        for asset in assets:
-            name = asset.get("name") or ""
-            url = asset.get("browser_download_url")
-            if not url:
-                continue
-            name_lower = name.lower()
-            if os_type == OSType.WINDOWS and "windows" in name_lower and name_lower.endswith(".zip"):
-                download_url = url
-                asset_name = name
-                break
-            if os_type == OSType.LINUX and "linux" in name_lower and name_lower.endswith(".zip"):
-                download_url = url
-                asset_name = name
-                break
-        if download_url is None:
-            for asset in assets:
-                name = asset.get("name") or ""
-                url = asset.get("browser_download_url")
-                if url and name.lower().endswith(".zip"):
-                    download_url = url
-                    asset_name = name
-                    break
-        app_dir = root_folder(outside_internal=True)
-        update_zip = app_dir / "update.zip"
-        tmp_update = app_dir / "tmp_update"
-        def _do_auto_update():
-            if not download_url or not asset_name:
-                return False
-            print(f"Downloading {asset_name}...")
-            if not download_to_path(download_url, update_zip):
-                return False
-            print("Extracting...")
-            if tmp_update.exists():
-                shutil.rmtree(tmp_update, ignore_errors=True)
-            tmp_update.mkdir(parents=True, exist_ok=True)
-            with zipfile.ZipFile(update_zip) as zf:
-                from sff.zip import safe_extract_zip
-                safe_extract_zip(zf, tmp_update)
-            # If zip had a single top-level folder (e.g. SteaMidra-v4.5.3/), flatten so copy source is the contents
-            entries = list(tmp_update.iterdir())
-            if len(entries) == 1 and entries[0].is_dir():
-                inner = entries[0]
-                for p in inner.iterdir():
-                    shutil.move(str(p), str(tmp_update / p.name))
-                inner.rmdir()
-            # Now tmp_update has Main.py, sff/, etc. at top level. Updater script copies to app_dir.
-            if sys.platform == "win32":
-                main_py = app_dir / "Main.py"
-                run_cmd = app_dir / "update_run.cmd"
-                run_cmd.write_text(
-                    f'start "" "{sys.executable}" "{main_py.resolve()}"',
-                    encoding="utf-8",
-                )
-                post_update = (
-                    "call " + subprocess.list2cmdline([str(run_cmd)]) + "\n"
-                    "del /q " + subprocess.list2cmdline([str(run_cmd)]) + " 2>nul\n"
-                )
-                updater_bat = app_dir / "tmp_updater.bat"
-                updater_bat.write_text(
-                    "@echo off\n"
-                    "cd /d " + subprocess.list2cmdline([str(app_dir.resolve())]) + "\n"
-                    "timeout /t 2 /nobreak >nul\n"
-                    "robocopy " + subprocess.list2cmdline([str(tmp_update), str(app_dir)]) + " /E /MOVE /IS /IT >nul 2>&1\n"
-                    "rmdir /s /q " + subprocess.list2cmdline([str(tmp_update)]) + " 2>nul\n"
-                    "del /q " + subprocess.list2cmdline([str(update_zip)]) + " 2>nul\n"
-                    + post_update +
-                    '(goto) 2>nul & del "%~f0"\n',
-                    encoding="utf-8",
-                )
-                _BREAKAWAY = 0x01000000
-                subprocess.Popen(
-                    ["cmd", "/c", str(updater_bat)],
-                    creationflags=subprocess.DETACHED_PROCESS | _BREAKAWAY,
-                    cwd=str(app_dir),
-                )
-            else:
-                # When frozen, do not relaunch—user must rebuild. Otherwise relaunch via python Main.py.
-                launcher_shell = "exec " + " ".join(shlex.quote(str(x)) for x in [sys.executable, str(app_dir / "Main.py")]) + "\n"
-                updater_sh = app_dir / "tmp_updater.sh"
-                updater_sh.write_text(
-                    "#!/bin/sh\n"
-                    "cd " + shlex.quote(str(app_dir.resolve())) + "\n"
-                    "sleep 2\n"
-                    "cp -r tmp_update/. .\n"
-                    "rm -rf tmp_update update.zip\n"
-                    + launcher_shell,
-                    encoding="utf-8",
-                )
-                updater_sh.chmod(0o700)
-                subprocess.Popen(
-                    ["/bin/sh", str(updater_sh)],
-                    cwd=str(app_dir),
-                    start_new_session=True,
-                )
-            print(Fore.GREEN + "Update will apply and the app will restart. Exiting..." + Style.RESET_ALL, flush=True)
-            os._exit(0)
-        def _do_windows_frozen_update():
-            if not download_url or not asset_name:
-                return False
-            print(f"Downloading {asset_name}...")
-            if not download_to_path(download_url, update_zip):
-                print(Fore.RED + "Download failed." + Style.RESET_ALL)
-                return False
-            print("Extracting update...")
-            if tmp_update.exists():
-                shutil.rmtree(tmp_update, ignore_errors=True)
-            tmp_update.mkdir(parents=True, exist_ok=True)
-            with zipfile.ZipFile(update_zip) as zf:
-                safe_extract_zip(zf, tmp_update)
-            entries = list(tmp_update.iterdir())
-            if len(entries) == 1 and entries[0].is_dir():
-                inner = entries[0]
-                for p in inner.iterdir():
-                    shutil.move(str(p), str(tmp_update / p.name))
-                inner.rmdir()
-            exe_name = Path(sys.executable).name
-            convert = subprocess.list2cmdline
-            internal_dir = str(app_dir / "_internal")
-
-            # back to the 6.2.5 shape because the 6.2.6/7/8 /MIR rewrite
-            # wedged on locked _internal\ DLLs and left users stuck. this
-            # one wipes _internal\ then robocopy /E /IS /IT, same as the
-            # version Arxalor confirmed working. simple = ships.
-            updater_bat = app_dir / "tmp_updater.bat"
-            updater_bat.write_text(
-                "@echo off\n"
-                "timeout /t 3 /nobreak >nul\n"
-                f"taskkill /F /PID {os.getpid()} >nul 2>&1\n"
-                "rmdir /s /q " + convert([internal_dir]) + " >nul 2>&1\n"
-                "robocopy " + convert([str(tmp_update), str(app_dir)]) + " /E /IS /IT >nul 2>&1\n"
-                "if %errorlevel% GEQ 8 (\n"
-                "  echo Robocopy error! Update may be incomplete. Check your SteaMidra folder.\n"
-                "  pause\n"
-                "  goto :end\n"
-                ")\n"
-                "rmdir /s /q " + convert([str(tmp_update)]) + " >nul 2>&1\n"
-                "del /q " + convert([str(update_zip)]) + " >nul 2>&1\n"
-                "start \"\" " + convert([str(app_dir / exe_name)]) + "\n"
-                ":end\n"
-                "(goto) 2>nul & del \"%~f0\"\n",
-                encoding="utf-8",
-            )
-            _BREAKAWAY = 0x01000000
-            subprocess.Popen(
-                ["cmd", "/c", str(updater_bat)],
-                creationflags=subprocess.DETACHED_PROCESS | _BREAKAWAY,
-                cwd=str(app_dir),
-            )
-            print(Fore.GREEN + "Update started. SteaMidra will restart automatically." + Style.RESET_ALL, flush=True)
-            os._exit(0)
-
-        def _do_linux_frozen_update():
-            if not download_url or not asset_name:
-                logger.warning("Linux update: no download URL found in release assets")
-                return
-            print(f"Downloading {asset_name}...")
-            if not download_to_path(download_url, update_zip):
-                print(Fore.RED + "Download failed." + Style.RESET_ALL)
-                logger.warning("Linux update: download_to_path failed for %s", download_url)
-                return
-            print("Extracting update...")
-            if tmp_update.exists():
-                shutil.rmtree(tmp_update, ignore_errors=True)
-            tmp_update.mkdir(parents=True, exist_ok=True)
-            try:
-                with zipfile.ZipFile(update_zip) as zf:
-                    from sff.zip import safe_extract_zip
-                    safe_extract_zip(zf, tmp_update)
-            except Exception as _ze:
-                logger.warning("Linux update: ZIP extraction failed: %s", _ze)
-                print(Fore.RED + f"ZIP extraction failed: {_ze}" + Style.RESET_ALL)
-                return
-            entries = list(tmp_update.iterdir())
-            if len(entries) == 1 and entries[0].is_dir():
-                inner = entries[0]
-                for p in inner.iterdir():
-                    shutil.move(str(p), str(tmp_update / p.name))
-                inner.rmdir()
-            update_zip.unlink(missing_ok=True)
-            install_sh = tmp_update / "steamidra_install.sh"
-            if not install_sh.exists():
-                print(Fore.RED + "steamidra_install.sh not found in update package." + Style.RESET_ALL)
-                logger.warning("Linux update: steamidra_install.sh missing from %s", tmp_update)
-                return
-            install_sh.chmod(0o755)
-
-            # Clean env before launching so Steam doesn't inherit AppImage vars
-            clean_env = os.environ.copy()
-            for k in ("LD_LIBRARY_PATH", "LD_PRELOAD", "PYTHONHOME", "PYTHONPATH",
-                      "QT_PLUGIN_PATH", "QML2_IMPORT_PATH", "APPIMAGE", "APPDIR",
-                      "OWD", "ARGV0", "APPIMAGE_UUID"):
-                clean_env.pop(k, None)
-
-            # Try terminal launch first, fall back to headless
-            install_cmd = f"cd {shlex.quote(str(tmp_update))} && bash steamidra_install.sh; echo; echo 'Press Enter to close...'; read"
-            terminals = [
-                ["x-terminal-emulator", "-e", "bash", "-c", install_cmd],
-                ["gnome-terminal", "--", "bash", "-c", install_cmd],
-                ["konsole", "-e", "bash", "-c", install_cmd],
-                ["xterm", "-e", "bash", "-c", install_cmd],
-                ["xfce4-terminal", "-e", "bash -c " + shlex.quote(install_cmd)],
-                ["lxterminal", "-e", "bash", "-c", install_cmd],
-            ]
-            launched = False
-            for term_cmd in terminals:
-                if shutil.which(term_cmd[0]):
-                    try:
-                        subprocess.Popen(term_cmd, env=clean_env, start_new_session=True)
-                        launched = True
-                        break
-                    except Exception as _te:
-                        logger.warning("Linux update: terminal %s failed: %s", term_cmd[0], _te)
-
-            if not launched:
-                print(Fore.YELLOW + "No terminal found. Running install script headless..." + Style.RESET_ALL)
-                try:
-                    subprocess.Popen(
-                        ["bash", str(install_sh)],
-                        cwd=str(tmp_update), env=clean_env,
-                        start_new_session=True,
-                    )
-                    launched = True
-                except Exception as _be:
-                    logger.warning("Linux update: headless bash fallback failed: %s", _be)
-
-            if launched:
-                print(Fore.GREEN + "Install script launched. SteaMidra will close now." + Style.RESET_ALL)
-                time.sleep(0.5)
-                sys.exit(0)
-            else:
-                print(Fore.RED + "Could not launch installer. Run manually:" + Style.RESET_ALL)
-                print(f"  cd {tmp_update} && bash steamidra_install.sh")
-                logger.warning("Linux update: no terminal could be launched; update not applied")
+        from sff.updater import apply_update
 
         if not is_frozen:
-            if download_url and prompt_confirm("Download and update automatically?"):
-                _do_auto_update()
+            print(
+                Fore.YELLOW
+                + "Automatic updates are only available for packaged builds. "
+                "Download the latest release from GitHub."
+                + Style.RESET_ALL
+            )
             if prompt_confirm("Open the release page in your browser?"):
                 webbrowser.open(release_url)
             return MainReturnCode.LOOP_NO_PROMPT
-        if os_type == OSType.LINUX:
-            if download_url and prompt_confirm("Download and update automatically?"):
-                _do_linux_frozen_update()
+
+        if not prompt_confirm("Download and update automatically?"):
             if prompt_confirm("Open the release page in your browser?"):
                 webbrowser.open(release_url)
             return MainReturnCode.LOOP_NO_PROMPT
-        if not prompt_confirm("Would you like to update now? (Otherwise you can open the release page to download.)"):
-            if prompt_confirm("Open the release page in your browser?"):
-                webbrowser.open(release_url)
+
+        def _update_progress(payload):
+            if isinstance(payload, dict):
+                msg = str(payload.get("message") or payload.get("status") or "").strip()
+                if msg:
+                    print(msg, flush=True)
+
+        result = apply_update(resp, progress_cb=_update_progress)
+        if isinstance(result, dict) and result.get("ok"):
+            print(Fore.GREEN + str(result.get("message") or "Update installed.") + Style.RESET_ALL, flush=True)
+            if result.get("restarting"):
+                time.sleep(0.5)
+                os._exit(0)
             return MainReturnCode.LOOP_NO_PROMPT
-        if not download_url or not _do_windows_frozen_update():
-            if prompt_confirm("Open the release page in your browser?"):
-                webbrowser.open(release_url)
+
+        message = ""
+        if isinstance(result, dict):
+            message = str(result.get("message") or "")
+        print(Fore.RED + (message or "Update failed.") + Style.RESET_ALL)
+        if prompt_confirm("Open the release page in your browser?"):
+            webbrowser.open(release_url)
         return MainReturnCode.LOOP_NO_PROMPT
 
     def update_all_manifests(self):

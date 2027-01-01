@@ -68,6 +68,15 @@ window.Settings = (function() {
         _loadCurrentAvatar();
     }
 
+    function _resetUpdateButton() {
+        var updateLink = document.getElementById('about-update');
+        if (!updateLink) return;
+        updateLink.disabled = false;
+        if (updateLink.dataset.originalHtml) {
+            updateLink.innerHTML = updateLink.dataset.originalHtml;
+        }
+    }
+
     function _enhanceSettingsLayout() {
         var page = document.getElementById('page-settings');
         if (!page || page.querySelector('.settings-shell')) return;
@@ -509,14 +518,44 @@ window.Settings = (function() {
                     } else {
                         Components.showToast('error', 'Ryuu premium rejected: ' + (data.status || '?'));
                     }
+                } else if (data.task === 'app_update_check') {
+                    _resetUpdateButton();
+                    if (!data.ok) {
+                        Components.showToast('error', data.message || 'Could not check for updates.');
+                    } else if (!data.update_available) {
+                        Components.showToast('success', 'SteaMidra is already up to date' + (data.current ? ' (' + data.current + ')' : '') + '.');
+                    } else {
+                        Components.showToast('info', 'Update available: ' + (data.latest || 'new release'));
+                        var startInstall = true;
+                        try {
+                            startInstall = window.confirm(
+                                'A new version (' + (data.latest || 'new release') + ') is available.\n\n' +
+                                'Download and install it now? SteaMidra will restart automatically.'
+                            );
+                        } catch (e) {}
+                        if (startInstall) {
+                            var installBtn = document.getElementById('about-update');
+                            if (installBtn) {
+                                installBtn.disabled = true;
+                                installBtn.innerHTML = 'Starting...';
+                            }
+                            Bridge.call('app_update_install', '');
+                        }
+                    }
                 } else if (data.task === 'app_update') {
                     var upBtn = document.getElementById('about-update');
                     if (data.status === 'downloading') {
-                        if (upBtn) { upBtn.disabled = true; upBtn.innerHTML = data.progress + '%'; }
+                        if (upBtn) {
+                            upBtn.disabled = true;
+                            upBtn.innerHTML = (data.progress !== undefined ? data.progress : 0) + '%';
+                        }
                     } else if (data.status === 'installing') {
-                        if (upBtn) upBtn.innerHTML = 'Installing...';
+                        if (upBtn) {
+                            upBtn.disabled = true;
+                            upBtn.innerHTML = 'Installing...';
+                        }
                     } else {
-                        if (upBtn) { upBtn.disabled = false; upBtn.innerHTML = 'Update'; }
+                        _resetUpdateButton();
                         Components.showToast(data.success ? 'success' : 'error', data.message || '');
                     }
                 }
@@ -537,15 +576,6 @@ window.Settings = (function() {
         var githubLink = document.getElementById('about-github');
         var updateLink = document.getElementById('about-update');
         var versionLabel = document.getElementById('settings-version-label');
-
-        function resetUpdateButton() {
-            if (!updateLink) return;
-            updateLink.disabled = false;
-            if (updateLink.dataset.originalHtml) {
-                updateLink.innerHTML = updateLink.dataset.originalHtml;
-                delete updateLink.dataset.originalHtml;
-            }
-        }
 
         if (githubLink) {
             githubLink.addEventListener('click', function(e) {
@@ -572,30 +602,15 @@ window.Settings = (function() {
         if (updateLink) {
             updateLink.addEventListener('click', function(e) {
                 e.preventDefault();
-                // Block double-fires while a check is in flight.
+                // Block double-fires while a check/install is in flight.
                 if (updateLink.disabled) return;
-                // Stash original markup so app.js task_finished can restore it.
+                // Stash original markup so task_finished handlers can restore it.
                 if (!updateLink.dataset.originalHtml) {
                     updateLink.dataset.originalHtml = updateLink.innerHTML;
                 }
                 updateLink.innerHTML = '<svg class="spinner" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="3" stroke-dasharray="42 16" stroke-linecap="round"></circle></svg>';
                 updateLink.disabled = true;
-                Bridge.callWithCallback('app_update_check', '', function(json) {
-                    var data;
-                    try { data = JSON.parse(json || '{}'); } catch(err) { data = null; }
-                    if (!data || !data.ok) {
-                        resetUpdateButton();
-                        Components.showToast('error', (data && data.message) || 'Could not check for updates.');
-                        return;
-                    }
-                    if (!data.update_available) {
-                        resetUpdateButton();
-                        Components.showToast('success', 'SteaMidra is already up to date.');
-                        return;
-                    }
-                    Components.showToast('info', 'Update available: ' + (data.latest || 'new release'));
-                    Bridge.call('run_game_action', '', 'check_updates');
-                });
+                Bridge.call('app_update_check', '');
             });
         }
 

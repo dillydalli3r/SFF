@@ -145,6 +145,13 @@ def _bridge_run_game_action(bridge, app_id, action):
             parent._run_steamless_for_acf(acf)
         return
 
+    if action == "check_updates":
+        # Use the shared async app-update flow (progress via task_finished)
+        # instead of running the CLI check_updates twice on a worker thread.
+        from sff.gui.bridges.misc_bridge import _bridge_app_update_install
+        _bridge_app_update_install(bridge, "")
+        return
+
     def _do():
         from sff.core.structs import MainMenu, MainReturnCode
 
@@ -169,16 +176,6 @@ def _bridge_run_game_action(bridge, app_id, action):
                 result = non_game_actions[action]()
                 if result is MainReturnCode.EXIT:
                     return f"Action '{action}' is not supported on this platform or configuration."
-                if action == "check_updates":
-                    bridge.task_finished.emit(json.dumps({"task":"app_update","status":"downloading","progress":10,"message":"Downloading update..."}))
-                    from PyQt6.QtWidgets import QApplication
-                    QApplication.processEvents()
-                    try:
-                        result = non_game_actions[action]()
-                        return "__check_updates_done__"
-                    except Exception as e:
-                        bridge._emit_task_result("app_update", False, str(e))
-                        return str(e)
                 return None
             except Exception as e:
                 return str(e)
