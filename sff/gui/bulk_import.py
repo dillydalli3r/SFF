@@ -136,6 +136,11 @@ def validate_lua_file(path: Path, depotcache=None):
     if not text:
         return None, SKIP_REASON_LUA_PARSE
 
+    try:
+        from sff.lua.manager import strip_manifest_pins_from_text
+        text, _removed = strip_manifest_pins_from_text(text)
+    except Exception:
+        pass
     parsed = parse_lua_contents(text, path, app_id_hint=lua_hint)
     if parsed is None:
         return None, SKIP_REASON_LUA_PARSE
@@ -167,10 +172,13 @@ def dedupe_against_in_flight(
     files: Iterable[Path],
     seen_paths: set,
     seen_hashes: set,
+    hash_cache: Optional[dict] = None,
 ):
     """Return ``(unique, duplicates)``. Duplicate detection runs on absolute
     path first (cheap) and content hash second. Both sets are mutated in
     place so a single batch can be deduped across multiple drops.
+    ``hash_cache`` can be shared with the caller so large archives are not
+    hashed twice (once for dedupe and once when the queue item is built).
     """
 
     unique: list[Path] = []
@@ -184,7 +192,14 @@ def dedupe_against_in_flight(
         if path_key in seen_paths:
             duplicates.append((path, SKIP_REASON_DUPLICATE.format(other=path_key)))
             continue
-        digest = _hash_file(path) if path.is_file() else None
+        digest = None
+        if path.is_file():
+            if hash_cache is not None and path_key in hash_cache:
+                digest = hash_cache[path_key]
+            else:
+                digest = _hash_file(path)
+                if hash_cache is not None and digest:
+                    hash_cache[path_key] = digest
         if digest and digest in seen_hashes:
             duplicates.append((path, SKIP_REASON_DUPLICATE.format(other=digest[:12])))
             continue
@@ -206,11 +221,27 @@ def fetch_app_info_fast(app_id: str, timeout: float = 4.0) -> dict:
     return _fetch(str(app_id), timeout=timeout)
 
 
-def lookup_game_name_fast(app_id: str, app_info: dict | None = None) -> str:
+def lookup_game_name_fast(app_id: str, app_info: dict | None = None, timeout: float = 2.0) -> str:
     """Resolve a game name without blocking on Steam CM or prompting stdin."""
     from sff.lua.metadata import lookup_game_name
-    name = lookup_game_name(str(app_id), app_info=app_info)
+    name = lookup_game_name(str(app_id), app_info=app_info, timeout=timeout)
     return name or f"App {app_id}"
+
+
+def resolve_import_metadata(app_id: str) -> tuple[dict, str]:
+    """Bounded metadata + display name for one import."""
+    app_id = str(app_id)
+    info = fetch_app_info_fast(app_id, timeout=2.5) or {}
+    name = str((info.get("common") or {}).get("name") or "").strip()
+    if not name:
+        try:
+            from sff.lua.metadata import cached_game_name
+            name = cached_game_name(app_id)
+        except Exception:
+            name = ""
+    if not name and info:
+        name = lookup_game_name_fast(app_id, info, timeout=2.0)
+    return info, (name or f"App {app_id}")
 
 
 def prepare_lua_depots(parsed, lib_path, steam_path, *, app_info=None,
@@ -238,11 +269,17 @@ def prepare_lua_depots(parsed, lib_path, steam_path, *, app_info=None,
             return out
         appid = str(parsed.app_id)
         if not app_info:
-            app_info = fetch_app_info_fast(appid)
+            app_info = fetch_app_info_fast(appid, timeout=2.5)
         app_info = app_info if isinstance(app_info, dict) else {}
         name = str(game_name or (app_info.get("common", {}) or {}).get("name") or "")
         if not name:
-            name = lookup_game_name_fast(appid, app_info)
+            try:
+                from sff.lua.metadata import cached_game_name
+                name = cached_game_name(appid)
+            except Exception:
+                name = ""
+        if not name and app_info:
+            name = lookup_game_name_fast(appid, app_info, timeout=2.0)
         if not name:
             name = f"App {appid}"
         out["game_name"] = name
@@ -291,18 +328,20 @@ def prepare_lua_depots(parsed, lib_path, steam_path, *, app_info=None,
             selected = narrowed or list(known_keyed)
         out["selected_depots"] = selected
 
-        manifests_all = dict(getattr(parsed, "manifest_overrides", {}) or {})
+        # Never use setManifestid pins from the Lua: prefer locally cached
+        # manifests and then current public manifests from cached/HTTP appinfo.
+        manifests_all: dict[str, str] = {}
         staging = None
         try:
             from sff.core.utils import manifests_staging_dir
             staging = manifests_staging_dir()
         except Exception:
             staging = None
-        cache_dirs = []
+        raw_cache_dirs: list[Path] = []
         if staging is not None:
-            cache_dirs.append(staging)
+            raw_cache_dirs.append(staging)
         try:
-            cache_dirs.extend([
+            raw_cache_dirs.extend([
                 Path(steam_path) / "depotcache",
                 Path(steam_path) / "config" / "depotcache",
                 Path(steam_path) / "steamapps" / "depotcache",
@@ -311,33 +350,58 @@ def prepare_lua_depots(parsed, lib_path, steam_path, *, app_info=None,
             ])
             from sff.core.storage.vdf import get_steam_libs
             for _lib in get_steam_libs(steam_path):
-                cache_dirs.append(Path(_lib) / "depotcache")
-                cache_dirs.append(Path(_lib) / "steamapps" / "depotcache")
+                raw_cache_dirs.append(Path(_lib) / "depotcache")
+                raw_cache_dirs.append(Path(_lib) / "steamapps" / "depotcache")
         except Exception:
             pass
-        newest: dict[str, tuple[float, str]] = {}
-        for cdir in cache_dirs:
+        cache_dirs: list[Path] = []
+        seen_cache_dirs: set[str] = set()
+        for cdir in raw_cache_dirs:
             try:
-                if not cdir.is_dir():
-                    continue
-                for f in cdir.glob("*.manifest"):
-                    parts = f.stem.split("_", 1)
-                    if len(parts) != 2 or not parts[0].isdigit() or not parts[1].isdigit():
-                        continue
-                    try:
-                        mt = f.stat().st_mtime
-                    except OSError:
-                        mt = 0.0
-                    prev = newest.get(parts[0])
-                    if prev is None or mt >= prev[0]:
-                        newest[parts[0]] = (mt, parts[1])
-            except OSError:
+                key = str(cdir.resolve()) if cdir.exists() else str(cdir)
+            except Exception:
+                key = str(cdir)
+            if key in seen_cache_dirs:
                 continue
-        for did, (_mt, gid) in newest.items():
-            manifests_all.setdefault(did, gid)
+            seen_cache_dirs.add(key)
+            cache_dirs.append(cdir)
 
-        # Fill missing manifest GIDs from fast HTTP/cache appinfo only.
+        # Only look up manifests for the selected depots instead of walking
+        # every installed game's manifest cache on each import.
+        for did in selected:
+            best: tuple[float, str] | None = None
+            for cdir in cache_dirs:
+                try:
+                    if not cdir.is_dir():
+                        continue
+                    for f in cdir.glob(f"{did}_*.manifest"):
+                        parts = f.stem.split("_", 1)
+                        if len(parts) != 2 or parts[0] != did or not parts[1].isdigit():
+                            continue
+                        try:
+                            mt = f.stat().st_mtime
+                        except OSError:
+                            mt = 0.0
+                        if best is None or mt >= best[0]:
+                            best = (mt, parts[1])
+                except OSError:
+                    continue
+            if best is not None:
+                manifests_all[did] = best[1]
+
+        # Fill missing manifest GIDs from the appinfo already fetched first,
+        # then fall back to fast cached/HTTP appinfo (no Steam CM, no history).
         missing_ids = [d for d in selected if not str(manifests_all.get(d) or "").isdigit()]
+        if missing_ids and depots_meta:
+            for did in list(missing_ids):
+                meta = depots_meta.get(did)
+                if not isinstance(meta, dict):
+                    continue
+                pub = (meta.get("manifests") or {}).get("public")
+                gid = str(pub.get("gid") or "") if isinstance(pub, dict) else ""
+                if gid.isdigit():
+                    manifests_all[did] = gid
+                    missing_ids.remove(did)
         if missing_ids:
             try:
                 from sff.manifest.depot_history import get_current_manifests_for_app
@@ -485,6 +549,8 @@ class BulkImportQueue:
         # bare .manifest file can decide whether to skip the lua-specific
         # steps.
         self._lua_appids_in_batch: set[str] = set()
+        self._depot_to_appid: dict[str, str] = {}
+        self._metadata_cache: dict[str, tuple[dict, str]] = {}
 
     # ── Enqueue API ──────────────────────────────────────────────
 
@@ -506,11 +572,14 @@ class BulkImportQueue:
                 self._seen_paths = set()
                 self._seen_hashes = set()
                 self._lua_appids_in_batch = set()
+                self._depot_to_appid = {}
+                self._metadata_cache = {}
                 self._cancel.clear()
 
         skipped_records: list[FileResult] = []
+        hash_cache: dict[str, str] = {}
         unique, duplicates = dedupe_against_in_flight(
-            paths, self._seen_paths, self._seen_hashes
+            paths, self._seen_paths, self._seen_hashes, hash_cache=hash_cache
         )
         for dup_path, reason in duplicates:
             skipped_records.append(FileResult(path=dup_path, skipped=True, reason=reason))
@@ -529,12 +598,17 @@ class BulkImportQueue:
                     path=path,
                     kind="lua",
                     parsed_lua=parsed,
-                    content_hash=_hash_file(path),
+                    content_hash=hash_cache.get(str(path)) or _hash_file(path),
                 )
                 with self._lock:
                     self._queue.append(item)
                     self._total += 1
-                    self._lua_appids_in_batch.add(str(parsed.app_id))
+                    parsed_appid = str(parsed.app_id)
+                    self._lua_appids_in_batch.add(parsed_appid)
+                    for _dp in (parsed.depots or []):
+                        _did = str(getattr(_dp, "depot_id", "") or "")
+                        if _did.isdigit():
+                            self._depot_to_appid.setdefault(_did, parsed_appid)
             elif ext == ".manifest":
                 ok, reason = validate_manifest_file(path)
                 if not ok:
@@ -548,7 +622,7 @@ class BulkImportQueue:
                     kind="manifest",
                     manifest_depot_id=m.group("depot") if m else None,
                     manifest_id=m.group("manifest") if m else None,
-                    content_hash=_hash_file(path),
+                    content_hash=hash_cache.get(str(path)) or _hash_file(path),
                 )
                 with self._lock:
                     self._queue.append(item)
@@ -578,6 +652,29 @@ class BulkImportQueue:
         with self._lock:
             return bool(self._draining)
 
+    def _prefetch_metadata(self, items: list[QueueItem]) -> None:
+        """Resolve appinfo/names for queued Lua items concurrently."""
+        app_ids = []
+        with self._lock:
+            for item in items:
+                if item.kind != "lua" or item.parsed_lua is None:
+                    continue
+                aid = str(item.parsed_lua.app_id)
+                if aid and aid not in self._metadata_cache and aid not in app_ids:
+                    app_ids.append(aid)
+        if len(app_ids) <= 1 or self._cancel.is_set():
+            return
+        try:
+            from concurrent.futures import ThreadPoolExecutor
+            workers = min(6, len(app_ids))
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                results = list(pool.map(resolve_import_metadata, app_ids))
+            with self._lock:
+                for aid, meta in zip(app_ids, results):
+                    self._metadata_cache[aid] = meta
+        except Exception as exc:
+            logger.debug("bulk metadata prefetch failed: %s", exc)
+
     def drain(self) -> BatchSummary:
         """Process every queued file sequentially.
 
@@ -589,7 +686,9 @@ class BulkImportQueue:
         with self._drain_lock:
             with self._lock:
                 self._draining = True
+                pending = list(self._queue)
             try:
+                self._prefetch_metadata(pending)
                 while True:
                     with self._lock:
                         if self._cancel.is_set() or not self._queue:
@@ -648,11 +747,17 @@ class BulkImportQueue:
         game_name = ""
         app_info = {}
         try:
-            app_info = fetch_app_info_fast(app_id) or {}
-            game_name = str((app_info.get("common", {}) or {}).get("name") or "")
-            if not game_name:
-                game_name = lookup_game_name_fast(app_id, app_info)
+            with self._lock:
+                cached_meta = self._metadata_cache.get(app_id)
+            if cached_meta is None:
+                cached_meta = resolve_import_metadata(app_id)
+                with self._lock:
+                    self._metadata_cache[app_id] = cached_meta
+            app_info, game_name = cached_meta
+            if not isinstance(app_info, dict):
+                app_info = {}
         except Exception:
+            app_info = {}
             game_name = f"App {app_id}"
 
         from sff.core.storage.vdf import ensure_library_has_app, pick_steam_library
@@ -904,11 +1009,15 @@ class BulkImportQueue:
 
         result = FileResult(path=item.path, app_id=app_id, ok=True)
 
-        # If a companion .lua for this appid is in the same batch the lua
-        # path will run the full pipeline. Skip the manifest-only writes
+        # If the matching .lua (same app or any depots) is in the same batch
+        # the lua path runs the full pipeline. Skip the manifest-only writes
         # so we do not stomp the lua-driven ACF.
-        if app_id and app_id in self._lua_appids_in_batch:
-            result.reason = f"covered by companion lua for app {app_id}"
+        with self._lock:
+            companion_app = self._depot_to_appid.get(str(depot_id)) or (
+                app_id if app_id in self._lua_appids_in_batch else ""
+            )
+        if companion_app:
+            result.reason = f"covered by companion lua for app {companion_app}"
             return result
 
         self._emit_progress(item, "Writing ACF")

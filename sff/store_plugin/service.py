@@ -50,7 +50,7 @@ logger = logging.getLogger(__name__)
 
 _ALLOWED_SOURCES = {"auto", "hubcap", "ryuu", "oureveryday"}
 _PROVIDER_PERIODIC_REFRESH = 30.0
-_LIBRARY_CACHE_TTL = 3.0
+_LIBRARY_CACHE_TTL = 20.0
 _DLC_CACHE_TTL = 120.0
 
 
@@ -765,6 +765,8 @@ class StorePluginService(QObject):
                     or job.get("message") == "Starting download…"
                 ):
                     job["message"] = message
+            if task == "download_dlc_batch":
+                self._dlc_batches.pop(app_id, None)
             # Force library re-check on the next page poll.
             self._library_cache.pop(app_id, None)
             self._dlc_cache.pop(app_id, None)

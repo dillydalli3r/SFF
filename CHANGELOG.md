@@ -1,3 +1,21 @@
+## 2.8.9
+
+### Improved
+
+* **Faster imports** — removed the 67 MB fallback depot-key database parse from the import path (now lazy-loaded only when a fallback key is actually queried), local imports ignore stale `setManifestid` pins and only scan manifests for the selected depots, bulk imports hash each archive once and prefetch metadata concurrently, and DLC/status lookups reuse cached appinfo/store details with a short negative cache instead of waiting on repeated 12-second HTTP requests.
+* **Store-page "Add Via SteaMidra" button spacing** — eliminated the extra margin/gap between Steam's Add to Cart button and the injected button so the buttons sit flush like the reference layout (also neutralised inherited anchor margins on the injected button).
+* **Store-page performance** — the injected script no longer rewrites the button DOM when nothing changed and skips DOM work while the Steam store tab is hidden; the store service library-state cache lives longer (invalidated immediately after add/import tasks), and DLC names/types are cached on disk across launches.
+* **Library/Lua Manager scans** — cached manifest readiness is indexed once per scan instead of rescanning every depotcache folder per game, and library folder matching skips empty-directory checks for non-matching folders.
+* **Downloads page** — skips rebuilding the download tables every second while the tab is hidden.
+
+### Fixed
+
+* **Thread safety / cache persistence** — `api_cache.json` reads/writes are now locked and delayed saves always flush instead of dropping the last cache updates; settings reads/writes share a re-entrant lock.
+* **Bulk manifest imports** — manifest-only files in a batch are correctly recognized as covered by their companion Lua (matched by depot ID, not app ID).
+* **Local Lua imports** — pin-free Lua text is parsed and saved consistently, and the legacy local-import path writes to the canonical saved-Lua directory.
+* **Missing-DLC batch adds** — avoids resolving the same DLC depot metadata twice when local Lua/fallback keys are already sufficient.
+* **Store DLC batch cleanup** — finished batch DLC jobs no longer leave stale batch state in the service.
+
 ## 2.8.8
 
 ### Fixed / Improved

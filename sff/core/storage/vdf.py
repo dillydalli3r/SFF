@@ -204,15 +204,19 @@ def pick_steam_library(steam_path, app_id=None, game_name=None, active_library=N
                 for child in common.iterdir():
                     if not child.is_dir():
                         continue
+                    # Compare names first; only touch child directories that
+                    # actually match so libraries with hundreds of games don't
+                    # pay an iterdir() per folder on every import.
+                    cname = child.name.lower()
+                    if cname not in names and _norm_game_folder_name(child.name) not in norm_names:
+                        continue
                     try:
                         if not any(child.iterdir()):
                             continue
                     except OSError:
                         continue
-                    cname = child.name.lower()
-                    if cname in names or _norm_game_folder_name(child.name) in norm_names:
-                        folder_matches.append(lib)
-                        break
+                    folder_matches.append(lib)
+                    break
             except Exception:
                 continue
         if folder_matches:
@@ -306,12 +310,16 @@ def resolve_existing_installdir(library_path, app_id=None, game_name=None):
         try:
             if not child.is_dir():
                 continue
+        except OSError:
+            continue
+        # Cheap name check before inspecting directory contents.
+        norm = _norm_game_folder_name(child.name)
+        if norm not in wanted_norm:
+            continue
+        try:
             if not any(child.iterdir()):
                 continue
         except OSError:
-            continue
-        norm = _norm_game_folder_name(child.name)
-        if norm not in wanted_norm:
             continue
         lname = child.name.lower()
         if lname == safe.lower():

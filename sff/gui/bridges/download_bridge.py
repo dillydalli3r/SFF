@@ -50,10 +50,8 @@ _DDMOD_PCT_RE = re.compile(r"^\s*(\d{1,3}(?:\.\d+)?)%\s")
 def _fast_import_metadata(app_id):
     """No-prompt, short-timeout metadata + display name for imports."""
     try:
-        from sff.gui.bulk_import import fetch_app_info_fast, lookup_game_name_fast
-        info = fetch_app_info_fast(str(app_id)) or {}
-        name = lookup_game_name_fast(str(app_id), info)
-        return info, (name or f"App {app_id}")
+        from sff.gui.bulk_import import resolve_import_metadata
+        return resolve_import_metadata(str(app_id))
     except Exception:
         return {}, f"App {app_id}"
 
@@ -280,6 +278,14 @@ def _bridge_run_local_import(bridge, app_id, lua_path, manifest_folder=''):
         else:
             lua_text = lua_file.read_text(encoding="utf-8", errors="replace")
             lua_hint = lua_file.stem
+        # Never keep setManifestid pins from local Lua/archives; parse and
+        # save the pin-free text so the manifest resolver always picks the
+        # current public manifests.
+        try:
+            from sff.lua.manager import strip_manifest_pins_from_text
+            lua_text, _pins_removed = strip_manifest_pins_from_text(lua_text)
+        except Exception:
+            pass
         parsed = parse_lua_contents(lua_text, lua_file, app_id_hint=lua_hint)
         if not parsed:
             _emit("Error: Failed to parse Lua")
@@ -291,11 +297,6 @@ def _bridge_run_local_import(bridge, app_id, lua_path, manifest_folder=''):
             saved_dir.mkdir(parents=True, exist_ok=True)
             lua_install_file = saved_dir / f"{actual_app_id}.lua"
             lua_install_file.write_text(lua_text, encoding="utf-8")
-            try:
-                from sff.lua.manager import strip_manifest_pins_from_lua
-                strip_manifest_pins_from_lua(lua_install_file)
-            except Exception:
-                pass
             if str(app_id) != actual_app_id:
                 try:
                     (saved_dir / f"{app_id}.lua").unlink(missing_ok=True)
@@ -1331,15 +1332,20 @@ def _bridge_download_missing_dlc(bridge, parent_appid, source="auto", missing_id
         merged_text = "\n".join(lines).rstrip() + "\n"
 
         # Resolve DLC depots + keys using now-merged Lua keys + bundled DB.
+        # Reuse the preliminary resolution when no provider Lua was needed
+        # (it already has complete keys) to avoid a second appinfo pass.
         lua_keys = _keys_from_lua(merged_text)
-        dlc_candidates: dict = {}
-        try:
-            dlc_candidates = _fast_dlc_depot_candidates(
-                parent_appid, missing, lua_keys=lua_keys, include_keyless=False
-            )
-        except Exception as exc:
-            logger.debug("download_missing_dlc: DLC depot resolve failed: %s", exc)
+        if not need_provider and prelim_candidates:
+            dlc_candidates = prelim_candidates
+        else:
             dlc_candidates = {}
+            try:
+                dlc_candidates = _fast_dlc_depot_candidates(
+                    parent_appid, missing, lua_keys=lua_keys, include_keyless=False
+                )
+            except Exception as exc:
+                logger.debug("download_missing_dlc: DLC depot resolve failed: %s", exc)
+                dlc_candidates = {}
         # Append any depot key lines that came from the bundled key DB and
         # were not already present in the Lua.
         for did, info in dlc_candidates.items():
@@ -2543,12 +2549,18 @@ def _bridge_import_local_lua(bridge, app_id, lua_path, manifest_folder=''):
             else:
                 lua_text = lua_file.read_text(encoding="utf-8", errors="replace")
                 lua_hint = lua_file.stem
+            try:
+                from sff.lua.manager import strip_manifest_pins_from_text
+                lua_text, _pins_removed = strip_manifest_pins_from_text(lua_text)
+            except Exception:
+                pass
             parsed = parse_lua_contents(lua_text, lua_file, app_id_hint=lua_hint)
             if not parsed:
                 return (False, "Failed to parse Lua")
             actual_app_id = str(parsed.app_id)
             try:
-                saved_dir = _Path.cwd() / "saved_lua"
+                from sff.lua.installed import saved_lua_dir as _saved_lua_dir
+                saved_dir = _saved_lua_dir()
                 saved_dir.mkdir(parents=True, exist_ok=True)
                 lua_install_file = saved_dir / f"{actual_app_id}.lua"
                 lua_install_file.write_text(lua_text, encoding="utf-8")

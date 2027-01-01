@@ -137,6 +137,10 @@ class DownloadsTab(QWidget):
         self._load_history()
 
     def _refresh(self):
+        # Skip rebuilding every table while the tab is hidden; the next tick
+        # after it becomes visible refreshes the full state.
+        if hasattr(self, "isVisible") and not self.isVisible():
+            return
         # active
         active = self._dm.get_active()
         if active:

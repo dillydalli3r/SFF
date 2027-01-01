@@ -20,6 +20,8 @@
 
 import json
 import logging
+import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -40,108 +42,131 @@ class APICache:
         self.cache: dict[str, dict[str, Any]] = {}
         self._last_save = 0.0
         self._dirty = False
+        self._lock = threading.RLock()
+        self._save_timer: threading.Timer | None = None
         self.load()
 
     def load(self):
-        try:
-            if CACHE_FILE.exists():
-                content = CACHE_FILE.read_text(encoding="utf-8").strip()
-                if not content:
-                    self.cache = {}
-                    return
-                self.cache = json.loads(content)
-                logger.debug(f"Loaded cache with {len(self.cache)} entries")
-        except Exception as e:
-            logger.error(f"Failed to load cache: {e}", exc_info=True)
-            self.cache = {}
+        with self._lock:
+            try:
+                if CACHE_FILE.exists():
+                    content = CACHE_FILE.read_text(encoding="utf-8").strip()
+                    if not content:
+                        self.cache = {}
+                        return
+                    self.cache = json.loads(content)
+                    logger.debug(f"Loaded cache with {len(self.cache)} entries")
+            except Exception as e:
+                logger.error(f"Failed to load cache: {e}", exc_info=True)
+                self.cache = {}
 
     def _save_if_dirty(self, force=False):
-        if not self._dirty:
-            return
-        if not force and time.time() - self._last_save < 5.0:
-            return
-        try:
-            import tempfile
-            fd, tmp_name = tempfile.mkstemp(prefix=CACHE_FILE.name + ".", suffix=".tmp", dir=str(CACHE_FILE.parent))
-            tmp_path = Path(tmp_name)
+        with self._lock:
+            if not self._dirty:
+                return
+            if not force and time.time() - self._last_save < 5.0:
+                # Schedule a delayed flush so the last mutation in a burst
+                # isn't dropped when no later set() arrives.
+                if self._save_timer is None:
+                    delay = max(0.1, 5.0 - (time.time() - self._last_save))
+                    timer = threading.Timer(delay, self._flush_scheduled)
+                    timer.daemon = True
+                    self._save_timer = timer
+                    timer.start()
+                return
             try:
-                with open(fd, "w", encoding="utf-8") as f:
-                    json.dump(self.cache, f)
-                tmp_path.replace(CACHE_FILE)
-            finally:
+                fd, tmp_name = tempfile.mkstemp(prefix=CACHE_FILE.name + ".", suffix=".tmp", dir=str(CACHE_FILE.parent))
+                tmp_path = Path(tmp_name)
                 try:
-                    if tmp_path.exists():
-                        tmp_path.unlink()
-                except Exception:
-                    pass
-            self._last_save = time.time()
-            self._dirty = False
-            logger.debug(f"Saved cache with {len(self.cache)} entries")
-        except Exception as e:
-            logger.error(f"Failed to save cache: {e}", exc_info=True)
+                    with open(fd, "w", encoding="utf-8") as f:
+                        json.dump(self.cache, f)
+                    tmp_path.replace(CACHE_FILE)
+                finally:
+                    try:
+                        if tmp_path.exists():
+                            tmp_path.unlink()
+                    except Exception:
+                        pass
+                self._last_save = time.time()
+                self._dirty = False
+                logger.debug(f"Saved cache with {len(self.cache)} entries")
+            except Exception as e:
+                logger.error(f"Failed to save cache: {e}", exc_info=True)
+
+    def _flush_scheduled(self):
+        with self._lock:
+            self._save_timer = None
+            self._save_if_dirty(force=True)
 
     def save(self, force=False):
-        self._dirty = True
-        self._save_if_dirty(force=force)
+        with self._lock:
+            self._dirty = True
+            self._save_if_dirty(force=force)
 
     def get(self, key):
-        if key not in self.cache:
-            return None
-        entry = self.cache[key]
-        timestamp = entry.get("timestamp", 0)
-        ttl = entry.get("ttl", DEFAULT_TTL)
-        if time.time() - timestamp > ttl:
-            logger.debug(f"Cache expired for key: {key}")
-            del self.cache[key]
-            return None
-        logger.debug(f"Cache hit for key: {key}")
-        return entry.get("data")
+        with self._lock:
+            if key not in self.cache:
+                return None
+            entry = self.cache[key]
+            timestamp = entry.get("timestamp", 0)
+            ttl = entry.get("ttl", DEFAULT_TTL)
+            if time.time() - timestamp > ttl:
+                logger.debug(f"Cache expired for key: {key}")
+                del self.cache[key]
+                return None
+            logger.debug(f"Cache hit for key: {key}")
+            return entry.get("data")
 
     def get_stale(self, key):
         """Return a cached value even when its TTL has expired, without
         deleting the entry. Used by low-churn data (app info, branches)
         so UI reads never fall through to a slow network path."""
-        entry = self.cache.get(key)
-        if entry is None:
-            return None
-        return entry.get("data")
+        with self._lock:
+            entry = self.cache.get(key)
+            if entry is None:
+                return None
+            return entry.get("data")
 
     def set(self, key, data, ttl = None):
         if ttl is None:
             ttl = DEFAULT_TTL
-        self.cache[key] = {
-            "data": data,
-            "timestamp": time.time(),
-            "ttl": ttl
-        }
-        logger.debug(f"Cached data for key: {key} (TTL: {ttl}s)")
-        self.save()
+        with self._lock:
+            self.cache[key] = {
+                "data": data,
+                "timestamp": time.time(),
+                "ttl": ttl
+            }
+            logger.debug(f"Cached data for key: {key} (TTL: {ttl}s)")
+            self._dirty = True
+            self._save_if_dirty()
 
     def invalidate(self, key = None):
-        if key is None:
-            self.cache = {}
-            logger.info("Invalidated entire cache")
-        elif key in self.cache:
-            del self.cache[key]
-            logger.info(f"Invalidated cache for key: {key}")
-        self.save(force=True)
+        with self._lock:
+            if key is None:
+                self.cache = {}
+                logger.info("Invalidated entire cache")
+            elif key in self.cache:
+                del self.cache[key]
+                logger.info(f"Invalidated cache for key: {key}")
+            self._dirty = True
+            self._save_if_dirty(force=True)
 
     def cleanup_expired(self):
-        current_time = time.time()
-        expired_keys = []
-        for key, entry in self.cache.items():
-            timestamp = entry.get("timestamp", 0)
-            ttl = entry.get("ttl", DEFAULT_TTL)
-            if current_time - timestamp > ttl:
-                expired_keys.append(key)
-        for key in expired_keys:
-            del self.cache[key]
-        if expired_keys:
-            logger.info(f"Cleaned up {len(expired_keys)} expired cache entries")
-            self.save(force=True)
+        with self._lock:
+            current_time = time.time()
+            expired_keys = []
+            for key, entry in self.cache.items():
+                timestamp = entry.get("timestamp", 0)
+                ttl = entry.get("ttl", DEFAULT_TTL)
+                if current_time - timestamp > ttl:
+                    expired_keys.append(key)
+            for key in expired_keys:
+                del self.cache[key]
+            if expired_keys:
+                logger.info(f"Cleaned up {len(expired_keys)} expired cache entries")
+                self._dirty = True
+                self._save_if_dirty(force=True)
 
-
-import threading
 
 _cache_instance = None
 _cache_lock = threading.Lock()

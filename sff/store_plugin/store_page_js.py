@@ -78,6 +78,7 @@ STORE_PAGE_JS = r"""
   var pollTimer = null;
   var lastHref = location.href;
   var lastSentPageOwned = null;
+  var lastUiSig = '';
 
   function getAppId() {
     var m = location.pathname.match(/\/agecheck\/app\/(\d+)/i);
@@ -109,6 +110,7 @@ STORE_PAGE_JS = r"""
     rootEl = null;
     statusEl = null;
     buttonEl = null;
+    lastUiSig = '';
   }
 
   function isBundleOrDlcSection(sec) {
@@ -157,11 +159,15 @@ STORE_PAGE_JS = r"""
     st.id = 'steamidra-store-style';
     st.textContent =
       '.steamidra-add-wrap{display:inline-flex;flex-direction:column;align-items:flex-start;' +
-      'vertical-align:top;margin-left:2px!important;width:auto;height:32px;line-height:32px;text-align:left;' +
+      'vertical-align:top;margin-left:0!important;margin-right:0!important;width:auto;height:32px;line-height:32px;text-align:left;' +
       'position:relative;z-index:2;}' +
+      '.btn_addtocart:has(> .steamidra-add-wrap){gap:0!important;column-gap:0!important;}' +
+      '.btn_addtocart:has(> .steamidra-add-wrap)>a{margin-right:0!important;}' +
+      '.btn_addtocart:has(> .steamidra-add-wrap)>.steamidra-add-wrap{margin-left:0!important;}' +
       '.steamidra-add-btn{display:inline-flex!important;align-items:center;justify-content:center;' +
       'white-space:nowrap;cursor:pointer;user-select:none;text-decoration:none!important;' +
       'height:32px!important;min-height:32px!important;line-height:32px!important;padding:0!important;' +
+      'margin:0!important;' +
       'background:none!important;background-color:transparent!important;box-shadow:none!important;' +
       'border-radius:2px!important;}' +
       '.steamidra-add-btn>span{display:inline-flex!important;align-items:center;justify-content:center;' +
@@ -290,7 +296,14 @@ STORE_PAGE_JS = r"""
       rootEl = existing;
       buttonEl = existing.querySelector('.steamidra-add-btn');
       statusEl = existing.querySelector('.steamidra-sub');
-      return true;
+      if (!buttonEl) {
+        try { existing.remove(); } catch (e) {}
+        rootEl = null;
+        statusEl = null;
+        lastUiSig = '';
+      } else {
+        return true;
+      }
     }
     ensureStyle();
     var wrap = document.createElement('span');
@@ -325,6 +338,7 @@ STORE_PAGE_JS = r"""
     rootEl = wrap;
     buttonEl = btn;
     statusEl = sub;
+    lastUiSig = '';
     return true;
   }
 
@@ -369,28 +383,19 @@ STORE_PAGE_JS = r"""
       label = 'In Library ✓';
       cls += ' steamidra-inlib';
     }
-    var labelEl = buttonEl.querySelector('.steamidra-add-label');
-    if (labelEl) {
-      labelEl.textContent = label;
-    } else {
-      buttonEl.textContent = label;
-    }
-    buttonEl.className = cls;
-    buttonEl.style.pointerEvents = running ? 'none' : '';
-    buttonEl.setAttribute('aria-disabled', running ? 'true' : 'false');
+
+    var title = 'Add this game (with all DLC and soundtracks) to your Steam library using SteaMidra (Hubcap/Ryuu with automatic fallback).';
     if (failed) {
-      buttonEl.title = lastError || (j && j.message) || 'Last add failed — click to retry.';
+      title = lastError || (j && j.message) || 'Last add failed — click to retry.';
     } else if (inLib && missingDlc > 0) {
-      buttonEl.title = 'Add the ' + missingDlc + ' missing DLC via SteaMidra (does not re-download the base game).';
+      title = 'Add the ' + missingDlc + ' missing DLC via SteaMidra (does not re-download the base game).';
     } else if (inLib) {
       var dlcNote = '';
       if (status && status.dlc && !status.dlc.deferred && status.dlc.total) {
         dlcNote = ' Store content added: ' + (status.dlc.added_count || 0) + '/' + status.dlc.total + '.';
       }
-      buttonEl.title = 'Already in your Steam library.' + dlcNote +
+      title = 'Already in your Steam library.' + dlcNote +
         ' Click to re-download or repair via SteaMidra.';
-    } else {
-      buttonEl.title = 'Add this game (with all DLC and soundtracks) to your Steam library using SteaMidra (Hubcap/Ryuu with automatic fallback).';
     }
 
     var summary = computeProviderSummary(status);
@@ -409,10 +414,26 @@ STORE_PAGE_JS = r"""
       }
       subCls = 'steamidra-sub steamidra-sub-ok';
     }
+    var subTitle = providerTooltip(status) + (failed ? '\n' + (lastError || '') : '');
+    // Skip DOM writes when nothing visible changed (the scan runs every 700ms).
+    var sig = [label, cls, title, subText, subCls, subTitle, running ? '1' : '0'].join('\u0001');
+    if (sig === lastUiSig && statusEl) return;
+    lastUiSig = sig;
+
+    var labelEl = buttonEl.querySelector('.steamidra-add-label');
+    if (labelEl) {
+      labelEl.textContent = label;
+    } else {
+      buttonEl.textContent = label;
+    }
+    buttonEl.className = cls;
+    buttonEl.style.pointerEvents = running ? 'none' : '';
+    buttonEl.setAttribute('aria-disabled', running ? 'true' : 'false');
+    buttonEl.title = title;
     if (statusEl) {
       statusEl.textContent = subText;
       statusEl.className = subCls;
-      statusEl.title = providerTooltip(status) + (failed ? '\n' + (lastError || '') : '');
+      statusEl.title = subTitle;
     }
   }
 
@@ -557,6 +578,9 @@ STORE_PAGE_JS = r"""
 
   function scan() {
     try {
+      // Steam's store page can stay loaded in a background tab; skip the
+      // DOM work while hidden. The visibility handler refreshes on return.
+      if (document.visibilityState === 'hidden') return;
       var appid = getAppId();
       if (!appid) {
         if (currentAppId) resetForApp(null);
@@ -582,6 +606,7 @@ STORE_PAGE_JS = r"""
   }
 
   function checkLocation() {
+    if (document.visibilityState === 'hidden') return;
     if (location.href !== lastHref) {
       lastHref = location.href;
       scan();

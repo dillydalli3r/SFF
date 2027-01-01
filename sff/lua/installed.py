@@ -328,22 +328,26 @@ def _manifest_search_dirs(steam_path) -> list[Path]:
     return _dedupe_paths(dirs)
 
 
-def _count_manifests_ready(steam_path, depots: set[str]) -> int:
-    if not depots:
-        return 0
-    dirs = _manifest_search_dirs(steam_path)
+def _available_manifest_depots(steam_path) -> set[str]:
+    """Return all depot IDs that have at least one cached manifest file."""
     found: set[str] = set()
-    for d in dirs:
+    for d in _manifest_search_dirs(steam_path):
         try:
             if not d.is_dir():
                 continue
             for p in d.glob("*.manifest"):
                 m = _MANIFEST_RE.match(p.name)
-                if m and m.group(1) in depots:
+                if m:
                     found.add(m.group(1))
         except OSError:
             continue
-    return len(found)
+    return found
+
+
+def _count_manifests_ready(steam_path, depots: set[str]) -> int:
+    if not depots:
+        return 0
+    return len(set(depots) & _available_manifest_depots(steam_path))
 
 
 def _installed_app_ids(steam_path) -> list[str]:
@@ -443,6 +447,13 @@ def list_managed_luas(steam_path=None) -> list[dict]:
         if aid not in acf_cache:
             acf_cache[aid] = _acf_info_for_app(steam_path, aid)
         return acf_cache[aid]
+
+    # Index cached manifest depot IDs once instead of rescanning every
+    # depotcache folder per managed app.
+    try:
+        available_manifest_depots = _available_manifest_depots(steam_path)
+    except Exception:
+        available_manifest_depots = set()
 
     out: list[dict] = []
     for app_id, rec in records.items():
@@ -612,7 +623,9 @@ def list_managed_luas(steam_path=None) -> list[dict]:
             "depot_count": len(depots),
             "key_count": key_count,
             "manifest_count": len(manifest_overrides),
-            "manifests_ready": _count_manifests_ready(steam_path, set(manifest_overrides.keys()) or set(depots)),
+            "manifests_ready": len(
+                (set(manifest_overrides.keys()) or set(depots)) & available_manifest_depots
+            ),
             "has_acf": bool(acf),
             "has_game_files": bool(acf and acf.get("has_game_files")),
             "game_path": str(acf.get("game_path")) if acf and acf.get("game_path") else "",

@@ -28,11 +28,16 @@ lookups; they never open a Steam CM connection and never prompt on stdin.
 from __future__ import annotations
 
 import logging
+import threading
+import time
 
 logger = logging.getLogger(__name__)
 
 _APP_INFO_TTL = 7 * 24 * 3600
 _HTTP_TIMEOUT = 4.0
+_NEGATIVE_TTL = 60.0
+_NEGATIVE_CACHE: dict[str, float] = {}
+_NEGATIVE_LOCK = threading.Lock()
 
 
 def _app_cache_key(app_id) -> str:
@@ -101,6 +106,14 @@ def fetch_app_info_fast(app_id, timeout: float = _HTTP_TIMEOUT) -> dict:
             cached.setdefault("common", {})["name"] = local_name
         return cached
 
+    now = time.time()
+    with _NEGATIVE_LOCK:
+        miss_expires = _NEGATIVE_CACHE.get(app_id, 0.0)
+    if miss_expires > now:
+        if local_name:
+            return {"common": {"name": local_name}, "depots": {}}
+        return {}
+
     payload = None
     try:
         from sff.network.steam_client import fetch_app_info_http
@@ -110,11 +123,15 @@ def fetch_app_info_fast(app_id, timeout: float = _HTTP_TIMEOUT) -> dict:
         payload = None
 
     if isinstance(payload, dict) and payload:
+        with _NEGATIVE_LOCK:
+            _NEGATIVE_CACHE.pop(app_id, None)
         if local_name and not ((payload.get("common") or {}).get("name")):
             payload.setdefault("common", {})["name"] = local_name
         _store_app_info(app_id, payload)
         return payload
 
+    with _NEGATIVE_LOCK:
+        _NEGATIVE_CACHE[app_id] = now + _NEGATIVE_TTL
     if local_name:
         return {"common": {"name": local_name}, "depots": {}}
     return {}

@@ -230,32 +230,46 @@ def parse_lua_contents(contents, path, app_id_hint=None):
     return LuaParsedInfo(path, contents, app_id, depot_pairs, manifest_overrides, token_overrides)
 
 
-def strip_manifest_pins_from_lua(path: Path) -> int:
-    """Remove active ``setManifestid(...)`` pins from a Lua file.
+def strip_manifest_pins_from_text(text: str) -> tuple[str, int]:
+    """Return ``(cleaned_text, removed_count)`` with all manifest pins removed.
 
     SteaMidra never pins manifest versions for automatic imports; Steam /
     SLSsteam / LumaCore should always resolve the latest public manifests.
     Commented-out pins are also removed so a later re-parse cannot resurrect
-    them. Returns the number of lines removed.
+    them. Kept as a pure helper so local imports/parsers can strip pins
+    before parsing instead of relying on a second read/write of the file.
+    """
+    if not text:
+        return text or "", 0
+    kept: list[str] = []
+    removed = 0
+    for line in str(text).splitlines():
+        stripped = line.lstrip()
+        if _SETMANIFESTID_LINE_REGEX.match(line) or _COMMENTED_SETMANIFESTID_REGEX.match(line):
+            removed += 1
+            continue
+        if stripped.lower().startswith("setmanifestid"):
+            removed += 1
+            continue
+        kept.append(line)
+    if not removed:
+        return str(text), 0
+    return "\n".join(kept).rstrip() + "\n", removed
+
+
+def strip_manifest_pins_from_lua(path: Path) -> int:
+    """Remove active ``setManifestid(...)`` pins from a Lua file.
+
+    Returns the number of lines removed.
     """
     try:
         p = Path(path)
         if not p.exists():
             return 0
         text = p.read_text(encoding="utf-8", errors="replace")
-        kept = []
-        removed = 0
-        for line in text.splitlines():
-            stripped = line.lstrip()
-            if _SETMANIFESTID_LINE_REGEX.match(line) or _COMMENTED_SETMANIFESTID_REGEX.match(line):
-                removed += 1
-                continue
-            if stripped.lower().startswith("setmanifestid"):
-                removed += 1
-                continue
-            kept.append(line)
+        cleaned, removed = strip_manifest_pins_from_text(text)
         if removed:
-            p.write_text("\n".join(kept).rstrip() + "\n", encoding="utf-8")
+            p.write_text(cleaned, encoding="utf-8")
         return removed
     except Exception as exc:
         logger.debug("strip_manifest_pins_from_lua failed for %s: %s", path, exc)

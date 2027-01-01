@@ -23,6 +23,7 @@ Used when local ACF is missing and as fallback for DLC check when Steam API time
 
 import re
 import logging
+import threading
 import time
 
 import httpx
@@ -35,6 +36,10 @@ _STEAM_TITLE_RE = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 _STORE_TIMEOUT = 12.0
+_STORE_DETAILS_TTL = 6 * 3600
+_STORE_NEGATIVE_TTL = 60.0
+_STORE_NEGATIVE_CACHE: dict[str, float] = {}
+_STORE_CACHE_LOCK = threading.Lock()
 _STORE_API_DELAY = 0.4  # seconds between store API calls to avoid rate limit
 _USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -42,11 +47,11 @@ _USER_AGENT = (
 )
 
 
-def _store_get_json(url):
+def _store_get_json(url, timeout=None):
     try:
         resp = httpx.get(
             url,
-            timeout=_STORE_TIMEOUT,
+            timeout=_STORE_TIMEOUT if timeout is None else timeout,
             headers={"User-Agent": _USER_AGENT},
             follow_redirects=True,
         )
@@ -58,17 +63,51 @@ def _store_get_json(url):
         return None
 
 
-def get_app_details_from_store(app_id):
+def _store_cache_get(key):
+    try:
+        from sff.core.cache import get_cache
+        return get_cache().get(key)
+    except Exception:
+        return None
+
+
+def _store_cache_set(key, value):
+    try:
+        from sff.core.cache import get_cache
+        get_cache().set(key, value, ttl=_STORE_DETAILS_TTL)
+    except Exception:
+        pass
+
+
+def get_app_details_from_store(app_id, timeout=None):
     """
     Fetch app details from Steam Store API (no login).
     Returns dict with "name" (str) and "dlc" (list of int app ids), or None on failure.
+    Results are cached on disk for a few hours and failures are negatively
+    cached briefly so repeated DLC checks never stall on the store API.
     """
-    url = f"https://store.steampowered.com/api/appdetails?appids={app_id}&l=english"
-    data = _store_get_json(url)
-    if not data or not isinstance(data, dict):
+    app_id = str(app_id or "").strip()
+    if not app_id.isdigit():
         return None
-    app_data = data.get(str(app_id))
+    cache_key = f"store_details_{app_id}"
+    cached = _store_cache_get(cache_key)
+    if isinstance(cached, dict):
+        return cached
+    now = time.time()
+    with _STORE_CACHE_LOCK:
+        miss_expires = _STORE_NEGATIVE_CACHE.get(cache_key, 0.0)
+    if miss_expires > now:
+        return None
+    url = f"https://store.steampowered.com/api/appdetails?appids={app_id}&l=english"
+    data = _store_get_json(url, timeout=timeout)
+    if not data or not isinstance(data, dict):
+        with _STORE_CACHE_LOCK:
+            _STORE_NEGATIVE_CACHE[cache_key] = now + _STORE_NEGATIVE_TTL
+        return None
+    app_data = data.get(app_id)
     if not app_data or not app_data.get("success") or "data" not in app_data:
+        with _STORE_CACHE_LOCK:
+            _STORE_NEGATIVE_CACHE[cache_key] = now + _STORE_NEGATIVE_TTL
         return None
     inner = app_data["data"]
     name = inner.get("name") or ""
@@ -76,7 +115,11 @@ def get_app_details_from_store(app_id):
     if not isinstance(dlc, list):
         dlc = []
     dlc_ids = [int(x) for x in dlc if isinstance(x, (int, str)) and str(x).isdigit()]
-    return {"name": name, "type": str(inner.get("type") or ""), "dlc": dlc_ids}
+    result = {"name": name, "type": str(inner.get("type") or ""), "dlc": dlc_ids}
+    with _STORE_CACHE_LOCK:
+        _STORE_NEGATIVE_CACHE.pop(cache_key, None)
+    _store_cache_set(cache_key, result)
+    return result
 
 
 def get_dlc_list_from_store(base_id):

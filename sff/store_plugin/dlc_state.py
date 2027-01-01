@@ -20,6 +20,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import sys
@@ -33,11 +34,67 @@ logger = logging.getLogger(__name__)
 _ADDAPPID_CALL_RE = re.compile(r"addappid\s*\(\s*(\d+)\s*(?:,([^)]*))?\)", re.IGNORECASE)
 _KEYLESS_ADDAPPID_RE = re.compile(r"addappid\s*\(\s*(\d+)\s*\)", re.IGNORECASE)
 _STORE_DLC_CACHE: dict[str, tuple[float, list[int]]] = {}
+_STORE_DLC_NEG_CACHE: dict[str, float] = {}
 _STORE_DLC_LOCK = threading.Lock()
 _STORE_DLC_TTL = 600.0
+_STORE_DLC_NEG_TTL = 60.0
 _DLC_NAME_CACHE: dict[str, str] = {}
 _DLC_TYPE_CACHE: dict[str, str] = {}
-_DLC_NAME_LOCK = threading.Lock()
+_DLC_NAME_LOCK = threading.RLock()
+_DLC_META_LOADED = False
+_DLC_META_DIRTY = False
+
+
+def _dlc_meta_cache_path() -> Path | None:
+    try:
+        from sff.core.utils import sff_data_dir
+        return sff_data_dir() / "dlc_names_cache.json"
+    except Exception:
+        return None
+
+
+def _ensure_dlc_meta_loaded() -> None:
+    global _DLC_META_LOADED
+    with _DLC_NAME_LOCK:
+        if _DLC_META_LOADED:
+            return
+        _DLC_META_LOADED = True
+        path = _dlc_meta_cache_path()
+        if not path or not path.exists():
+            return
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                for key, target in (("names", _DLC_NAME_CACHE), ("types", _DLC_TYPE_CACHE)):
+                    values = data.get(key)
+                    if isinstance(values, dict):
+                        for aid, val in values.items():
+                            if str(aid).strip() and isinstance(val, str) and val:
+                                target[str(aid)] = val
+        except Exception as exc:
+            logger.debug("dlc_state: failed to load name cache: %s", exc)
+
+
+def _save_dlc_meta_cache() -> None:
+    global _DLC_META_DIRTY
+    with _DLC_NAME_LOCK:
+        if not _DLC_META_DIRTY:
+            return
+        path = _dlc_meta_cache_path()
+        if not path:
+            return
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            data = {
+                "names": dict(_DLC_NAME_CACHE),
+                "types": dict(_DLC_TYPE_CACHE),
+            }
+            tmp = path.with_suffix(path.suffix + ".tmp")
+            tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+            tmp.replace(path)
+            _DLC_META_DIRTY = False
+        except Exception as exc:
+            logger.debug("dlc_state: failed to save name cache: %s", exc)
 
 
 def lua_search_dirs(steam_path: Path | str | None) -> list[Path]:
@@ -314,17 +371,38 @@ def get_store_dlc_ids(app_id: str, *, force: bool = False) -> list[int]:
             hit = _STORE_DLC_CACHE.get(app_id)
             if hit and now - hit[0] < _STORE_DLC_TTL:
                 return list(hit[1])
+            neg_until = _STORE_DLC_NEG_CACHE.get(app_id, 0.0)
+            if neg_until > now:
+                return []
+    # Prefer the cached Steam appinfo (already fetched during imports/status)
+    # so the common case never waits on the Steam store appdetails endpoint.
+    try:
+        from sff.lua.metadata import _cached_app_info
+        info = _cached_app_info(app_id)
+        extended = info.get("extended") if isinstance(info, dict) else None
+        raw = str((extended or {}).get("listofdlc") or "") if isinstance(extended, dict) else ""
+        from_info = [int(x.strip()) for x in raw.split(",") if x.strip().isdigit()]
+        if from_info:
+            with _STORE_DLC_LOCK:
+                _STORE_DLC_CACHE[app_id] = (now, from_info)
+                _STORE_DLC_NEG_CACHE.pop(app_id, None)
+            return list(from_info)
+    except Exception:
+        pass
     try:
         from sff.network.steam_store import get_app_details_from_store
 
-        details = get_app_details_from_store(app_id)
+        details = get_app_details_from_store(app_id, timeout=4.0)
     except Exception:
         details = None
     if not details:
+        with _STORE_DLC_LOCK:
+            _STORE_DLC_NEG_CACHE[app_id] = now + _STORE_DLC_NEG_TTL
         return []
     dlc = [int(x) for x in (details.get("dlc") or []) if str(x).isdigit()]
     with _STORE_DLC_LOCK:
         _STORE_DLC_CACHE[app_id] = (now, dlc)
+        _STORE_DLC_NEG_CACHE.pop(app_id, None)
     return list(dlc)
 
 
@@ -332,6 +410,7 @@ def get_dlc_name(app_id: str) -> str:
     aid = str(app_id or "").strip()
     if not aid:
         return ""
+    _ensure_dlc_meta_loaded()
     with _DLC_NAME_LOCK:
         cached = _DLC_NAME_CACHE.get(aid)
     if cached:
@@ -343,8 +422,10 @@ def get_dlc_name(app_id: str) -> str:
     except Exception:
         name = ""
     if name:
+        global _DLC_META_DIRTY
         with _DLC_NAME_LOCK:
             _DLC_NAME_CACHE[aid] = name
+            _DLC_META_DIRTY = True
     return name
 
 
@@ -352,6 +433,7 @@ def get_dlc_type(app_id: str) -> str:
     aid = str(app_id or "").strip()
     if not aid:
         return ""
+    _ensure_dlc_meta_loaded()
     with _DLC_NAME_LOCK:
         cached = _DLC_TYPE_CACHE.get(aid)
     return cached or ""
@@ -359,6 +441,8 @@ def get_dlc_type(app_id: str) -> str:
 
 def resolve_dlc_names(app_ids, *, timeout: float = 5.0) -> dict[str, str]:
     """Resolve friendly DLC names/types via the Steam store and cache them."""
+    global _DLC_META_DIRTY
+    _ensure_dlc_meta_loaded()
     ids = []
     for raw in app_ids or []:
         aid = str(raw or "").strip()
@@ -374,6 +458,7 @@ def resolve_dlc_names(app_ids, *, timeout: float = 5.0) -> dict[str, str]:
         if not name or not dtype:
             missing.append(aid)
     if not missing:
+        _save_dlc_meta_cache()
         return out
 
     def _fetch_one(aid: str) -> tuple[str, str, str]:
@@ -409,12 +494,15 @@ def resolve_dlc_names(app_ids, *, timeout: float = 5.0) -> dict[str, str]:
                 if name:
                     with _DLC_NAME_LOCK:
                         _DLC_NAME_CACHE[aid] = name
+                        _DLC_META_DIRTY = True
                     out[aid] = name
                 if dtype:
                     with _DLC_NAME_LOCK:
                         _DLC_TYPE_CACHE[aid] = dtype
+                        _DLC_META_DIRTY = True
     except Exception as exc:
         logger.debug("resolve_dlc_names failed: %s", exc)
+    _save_dlc_meta_cache()
     return out
 
 

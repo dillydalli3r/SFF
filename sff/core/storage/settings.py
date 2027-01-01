@@ -36,7 +36,7 @@ SETTINGS_VERSION = "1.1.0"  # For migration tracking
 
 
 _SETTINGS_CACHE: dict | None = None
-_settings_lock = threading.Lock()
+_settings_lock = threading.RLock()
 
 
 def _invalidate_cache():
@@ -59,30 +59,31 @@ def _atomic_write_settings(data: dict) -> None:
 
 def load_all_settings():
     global _SETTINGS_CACHE
-    if _SETTINGS_CACHE is not None:
-        return _SETTINGS_CACHE
+    with _settings_lock:
+        if _SETTINGS_CACHE is not None:
+            return _SETTINGS_CACHE
 
-    try:
-        SETTINGS_FILE.touch(exist_ok=True)
-        with SETTINGS_FILE.open("rb") as f:
-            data = f.read()
-    except Exception:
-        logger.exception("Failed to read settings file — resetting to defaults")
-        _SETTINGS_CACHE = {}
-        return _SETTINGS_CACHE
-    try:
-        settings = (
-            cast("dict[Any, Any]", msgpack.unpackb(data))  # type: ignore
-            if data
-            else {}
-        )
-    except Exception:
-        logger.exception("Failed to unpack settings — resetting to defaults")
-        settings = {}
+        try:
+            SETTINGS_FILE.touch(exist_ok=True)
+            with SETTINGS_FILE.open("rb") as f:
+                data = f.read()
+        except Exception:
+            logger.exception("Failed to read settings file — resetting to defaults")
+            _SETTINGS_CACHE = {}
+            return _SETTINGS_CACHE
+        try:
+            settings = (
+                cast("dict[Any, Any]", msgpack.unpackb(data))  # type: ignore
+                if data
+                else {}
+            )
+        except Exception:
+            logger.exception("Failed to unpack settings — resetting to defaults")
+            settings = {}
 
-    settings = migrate_settings(settings)
-    _SETTINGS_CACHE = settings
-    return settings
+        settings = migrate_settings(settings)
+        _SETTINGS_CACHE = settings
+        return settings
 
 
 def get_setting(key):

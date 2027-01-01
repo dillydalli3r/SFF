@@ -98,25 +98,31 @@ class LocalManifestStrategy(IManifestStrategy):
 
 class ManifestDownloader:
     def __init__(self, provider, steam_path, use_hubcap = False):
-        self.steam_path = steam_path
+        self.steam_path = Path(steam_path) if steam_path else None
         self.provider = provider
         self.use_hubcap = use_hubcap
+        self._search_dirs_cache = None
 
     def _manifest_search_dirs(self):
-        dirs = [
-            manifests_staging_dir(),
-            self.steam_path / "depotcache",
-            self.steam_path / "config" / "depotcache",
-            self.steam_path / "steamapps" / "depotcache",
-        ]
+        if self._search_dirs_cache is not None:
+            return list(self._search_dirs_cache)
+        dirs = []
+        if self.steam_path is not None:
+            dirs.extend([
+                manifests_staging_dir(),
+                self.steam_path / "depotcache",
+                self.steam_path / "config" / "depotcache",
+                self.steam_path / "steamapps" / "depotcache",
+            ])
         # Steam stores manifests inside the library's steamapps/depotcache
         # (especially after an automatic update). Search every library so
         # existing manifests are reused instead of re-fetched.
         try:
-            from sff.core.storage.vdf import get_steam_libs
-            for lib in get_steam_libs(self.steam_path):
-                dirs.append(Path(lib) / "depotcache")
-                dirs.append(Path(lib) / "steamapps" / "depotcache")
+            if self.steam_path is not None:
+                from sff.core.storage.vdf import get_steam_libs
+                for lib in get_steam_libs(self.steam_path):
+                    dirs.append(Path(lib) / "depotcache")
+                    dirs.append(Path(lib) / "steamapps" / "depotcache")
         except Exception:
             pass
         seen = set()
@@ -127,6 +133,10 @@ class ManifestDownloader:
                 continue
             seen.add(key)
             out.append(directory)
+        # Cache per downloader instance: libraryfolders.vdf doesn't change
+        # while one import is downloading manifests, and re-reading it for
+        # every depot was a noticeable cost on big games.
+        self._search_dirs_cache = list(out)
         return out
 
     def _newest_existing(self, paths):
@@ -167,6 +177,8 @@ class ManifestDownloader:
         return max(candidates, key=_mtime)
 
     def _copy_local_manifest_to_depotcache(self, source: Path, depot_id: str, manifest_id: str):
+        if self.steam_path is None:
+            return source
         depotcache = self.steam_path / "depotcache"
         depotcache.mkdir(parents=True, exist_ok=True)
         dest = depotcache / f"{depot_id}_{manifest_id}.manifest"

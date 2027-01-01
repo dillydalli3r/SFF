@@ -353,7 +353,20 @@ def _get_valid_cf_cookie():
 # Local fallback data (loaded once at import)
 # ---------------------------------------------------------------------------
 
-def _load_local_fallbacks():
+_LOCAL_FALLBACKS = None
+
+
+def _get_local_fallbacks():
+    """Lazily load the bundled depot-key/token fallbacks.
+
+    ``fallback_depotkeys.json`` is ~67 MB and parses into a very large dict.
+    Loading it at module import slowed every import/add flow that only needed
+    current manifests, so it is only read on the rare code path that actually
+    queries a fallback key/token.
+    """
+    global _LOCAL_FALLBACKS
+    if _LOCAL_FALLBACKS is not None:
+        return _LOCAL_FALLBACKS
     lua_dir = Path(__file__).parent.parent / "lua"
     dk_ids = frozenset()
     tokens = {}
@@ -367,10 +380,8 @@ def _load_local_fallbacks():
         tokens = {k: v for k, v in raw.items() if k in dk_ids}
     except Exception as exc:
         logger.debug("fallback_tokens load error: %s", exc)
-    return dk_ids, tokens
-
-
-_DEPOT_KEY_IDS, _FALLBACK_TOKENS = _load_local_fallbacks()
+    _LOCAL_FALLBACKS = (dk_ids, tokens)
+    return _LOCAL_FALLBACKS
 
 
 # ---------------------------------------------------------------------------
@@ -1679,7 +1690,7 @@ def _parse_steamdb_patchnotes(html: str) -> dict[str, str]:
 
 def has_depot_key(depot_id):
     """Return True if this depot has a known decryption key in fallback_depotkeys."""
-    return str(depot_id) in _DEPOT_KEY_IDS
+    return str(depot_id) in _get_local_fallbacks()[0]
 
 
 def get_depot_manifests(depot_id, fetch_dates = True,
@@ -1714,8 +1725,9 @@ def get_depot_manifests(depot_id, fetch_dates = True,
                            branch="public", source="GitHub mirror"))
 
     # Source 4a — local fallback_tokens (897 confirmed depot entries)
-    if depot_id in _FALLBACK_TOKENS:
-        _add(ManifestEntry(manifest_id=str(_FALLBACK_TOKENS[depot_id]),
+    _fallback_tokens = _get_local_fallbacks()[1]
+    if depot_id in _fallback_tokens:
+        _add(ManifestEntry(manifest_id=str(_fallback_tokens[depot_id]),
                            date="(local fallback)", branch="public",
                            source="local fallback"))
 
