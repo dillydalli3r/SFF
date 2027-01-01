@@ -948,6 +948,91 @@ class BulkImportQueue:
             result.reason = "Could not resolve depot manifests (see log for details)"
             return result
 
+        # Steam may report the pending add as fully installed at 0 B without
+        # downloading anything (common for SLSsteam AdditionalApps).  If no
+        # real download starts, fetch the prepared depots natively.
+        _manifest_map = (dl_result or {}).get("manifests") or {}
+        if _manifest_map and sys.platform.startswith("linux"):
+            try:
+                from sff.core.storage.vdf import (
+                    resolve_existing_installdir as _resolve_installdir,
+                )
+                from sff.downloads.post_add import (
+                    wait_for_steam_download,
+                    download_pending_depots,
+                    finalize_downloaded_acf,
+                )
+                _install_dir = (
+                    (dl_result or {}).get("installdir")
+                    or _resolve_installdir(lib_path, app_id, game_name)
+                )
+                self._emit_progress(item, "Waiting for Steam to start the download")
+                _steam_downloaded = wait_for_steam_download(
+                    steam_path, lib_path, app_id, _install_dir
+                )
+                if not _steam_downloaded:
+                    self._emit_progress(
+                        item, "Steam did not start the download — downloading via SteaMidra"
+                    )
+                    _depots_for_dl = {
+                        str(dp.depot_id): str(dp.decryption_key)
+                        for dp in (parsed.depots or [])
+                        if getattr(dp, "decryption_key", "")
+                        and str(dp.depot_id) in _manifest_map
+                    }
+
+                    def _fallback_progress(frac):
+                        try:
+                            pct = int(max(0.0, min(1.0, float(frac))) * 100)
+                            self._emit_progress(item, f"Downloading game files {pct}%")
+                        except Exception:
+                            pass
+
+                    _fallback_ok, _fallback_size = download_pending_depots(
+                        app_id,
+                        _depots_for_dl,
+                        _manifest_map,
+                        lib_path,
+                        steam_path,
+                        _install_dir,
+                        print_fn=lambda msg: logger.info("[depots] %s", str(msg).strip()),
+                        progress_cb=_fallback_progress,
+                    )
+                    if _fallback_ok:
+                        finalize_downloaded_acf(
+                            acf,
+                            parsed,
+                            _manifest_map,
+                            lib_path,
+                            _fallback_size,
+                            (dl_result or {}).get("game_name") or game_name,
+                            app_info=app_info,
+                        )
+                    else:
+                        try:
+                            acf.write_acf(
+                                parsed,
+                                manifest_override=_manifest_map,
+                                buildid="0",
+                                size_on_disk=0,
+                                depot_sizes=(dl_result or {}).get("depot_sizes") or None,
+                                state_flags="2",
+                                pending_download=True,
+                                game_name=(dl_result or {}).get("game_name") or game_name or None,
+                            )
+                        except Exception:
+                            pass
+                        result.ok = False
+                        result.failing_step = "download"
+                        result.reason = "Could not download game files (see log for details)"
+                        return result
+            except Exception as _fallback_exc:
+                logger.exception("bulk import download fallback failed: %s", _fallback_exc)
+                result.ok = False
+                result.failing_step = "download"
+                result.reason = str(_fallback_exc)
+                return result
+
         return result
 
     def _process_manifest_item(self, item: QueueItem) -> FileResult:

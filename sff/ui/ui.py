@@ -1106,6 +1106,7 @@ class UI:
                 _app_info_os = None
         # DLC depots are not present in the parent appinfo; merge fast DLC
         # appinfo metadata so OS filtering and ACF sizes cover them too.
+        _parent_depot_ids: set[str] = set()
         try:
             _depots_meta = (
                 dict((_app_info_os or {}).get("depots", {}) or {})
@@ -1113,6 +1114,14 @@ class UI:
             )
             if not isinstance(_depots_meta, dict):
                 _depots_meta = {}
+            # Remember which depots actually belong to this app before DLC
+            # child metadata is merged below.  Depots owned by a separate
+            # DLC/demo app must stay out of the base game's ACF (otherwise
+            # Steam treats the install as inconsistent or downloads the DLC
+            # content / stalls at 0 B).
+            _parent_depot_ids = {
+                str(k) for k in _depots_meta if str(k).isdigit()
+            }
             _missing_meta = [str(d) for d in manifest_override if str(d) not in _depots_meta]
             if _missing_meta:
                 from sff.lua.metadata import fetch_app_info_fast as _fast_info
@@ -1167,6 +1176,13 @@ class UI:
                 selected_depots = [d for d in _all_selected if d in _keyed_ids] or _all_selected
         if not selected_depots:
             selected_depots = _all_selected
+        if _parent_depot_ids:
+            _parent_selected = [
+                str(d) for d in selected_depots
+                if str(d) in _parent_depot_ids
+            ]
+            if _parent_selected:
+                selected_depots = _parent_selected
         if depot_only:
             _sel_set = {str(d) for d in selected_depots}
             _filtered_selected = {
@@ -1359,25 +1375,148 @@ class UI:
                     )
                 except Exception:
                     pass
+            # Steam sometimes silently completes the pending update at 0 B
+            # (notably for apps unlocked through SLSsteam's AdditionalApps,
+            # where Steam can't get a manifest request code).  Give Steam a
+            # short window to show real download progress, then fall back to
+            # our native downloader so the game is never left as a 0 B stub.
+            _steam_downloaded = False
+            _fallback_ok = False
+            _fallback_size = 0
+            _install_dir = ""
+            try:
+                from sff.core.storage.vdf import (
+                    resolve_existing_installdir as _resolve_installdir,
+                )
+                from sff.downloads.post_add import (
+                    wait_for_steam_download,
+                    download_pending_depots,
+                    finalize_downloaded_acf,
+                )
+                _install_dir = _resolve_installdir(
+                    lib_path, str(parsed_lua.app_id), game_name_str
+                )
+                _emit("Waiting for Steam to start the download…", 90)
+                _steam_downloaded = wait_for_steam_download(
+                    self.steam_path,
+                    lib_path,
+                    str(parsed_lua.app_id),
+                    _install_dir,
+                )
+                if not _steam_downloaded:
+                    _emit(
+                        "Steam did not start the download — downloading via SteaMidra…",
+                        92,
+                    )
+                    print(
+                        Fore.YELLOW
+                        + "\nSteam did not download the files (0 B install). "
+                        "Downloading them with SteaMidra instead…"
+                        + Style.RESET_ALL
+                    )
+                    _depots_for_dl = {
+                        str(dp.depot_id): str(dp.decryption_key)
+                        for dp in (parsed_lua.depots or [])
+                        if getattr(dp, "decryption_key", "")
+                        and str(dp.depot_id) in installed_manifest_map
+                    }
+
+                    def _fallback_progress(frac):
+                        try:
+                            pct = int(max(0.0, min(1.0, float(frac))) * 100)
+                            _emit(f"Downloading game files… {pct}%", 92)
+                        except Exception:
+                            pass
+
+                    _fallback_ok, _fallback_size = download_pending_depots(
+                        str(parsed_lua.app_id),
+                        _depots_for_dl,
+                        installed_manifest_map,
+                        lib_path,
+                        self.steam_path,
+                        _install_dir,
+                        print_fn=print,
+                        progress_cb=_fallback_progress,
+                    )
+                    if _fallback_ok:
+                        finalize_downloaded_acf(
+                            acf,
+                            parsed_lua,
+                            installed_manifest_map,
+                            lib_path,
+                            _fallback_size,
+                            game_name_str,
+                            app_info=_app_info_os,
+                        )
+                    else:
+                        # Keep the pending ACF so Steam/user can retry, and
+                        # undo any 0 B "Fully Installed" state Steam wrote.
+                        try:
+                            acf.write_acf_direct(
+                                parsed_lua,
+                                installed_manifest_map,
+                                0,
+                                buildid="0",
+                                depot_sizes=acf_depot_sizes,
+                                game_name=game_name_str,
+                                state_flags="2",
+                                pending_download=True,
+                            )
+                        except Exception:
+                            pass
+            except Exception as _fallback_exc:
+                logger.exception(
+                    "Post-add download fallback failed for %s: %s",
+                    parsed_lua.app_id,
+                    _fallback_exc,
+                )
+            _add_ok = bool(_steam_downloaded or _fallback_ok)
             if self.download_manager and _tracking_item:
-                self.download_manager.complete_external(_tracking_item, success=True)
+                self.download_manager.complete_external(
+                    _tracking_item, success=_add_ok
+                )
             duration = time.time() - start_time
             self.analytics_tracker.record_operation(
                 "process_from_store",
                 app_id=int(parsed_lua.app_id),
-                success=True,
+                success=_add_ok,
                 duration=duration,
             )
-            self.notification_service.show_success(
-                "Added to Library",
-                f"Depots ready for {parsed_lua.app_id} — Steam will download the files.",
-            )
-            print(
-                Fore.GREEN
-                + "\nDepots ready! Open Steam to download the game files."
-                + Style.RESET_ALL
-            )
-            _emit("Depots ready — Steam will download game files", 92)
+            if _steam_downloaded:
+                self.notification_service.show_success(
+                    "Added to Library",
+                    f"Depots ready for {parsed_lua.app_id} — Steam will download the files.",
+                )
+                print(
+                    Fore.GREEN
+                    + "\nDepots ready! Open Steam to download the game files."
+                    + Style.RESET_ALL
+                )
+                _emit("Depots ready — Steam will download game files", 92)
+            elif _fallback_ok:
+                label = game_name_str or str(parsed_lua.app_id)
+                self.notification_service.show_success(
+                    "Download Complete",
+                    f"Downloaded and installed {label} via SteaMidra.",
+                )
+                print(
+                    Fore.GREEN
+                    + f"\nDownload complete! {label} is ready to play."
+                    + Style.RESET_ALL
+                )
+                _emit("Download complete — ready to play", 100)
+            else:
+                self.notification_service.show_error(
+                    "Download Failed",
+                    f"Could not download files for {parsed_lua.app_id}. Re-add the game to retry.",
+                )
+                print(
+                    Fore.RED
+                    + f"\nCould not download files for {parsed_lua.app_id}."
+                    + Style.RESET_ALL
+                )
+                _emit("Download failed — re-add the game to retry", 92)
+                return MainReturnCode.LOOP_NO_PROMPT
             return MainReturnCode.LOOP
 
         from sff.downloads.dotnet_utils import ensure_dotnet_9

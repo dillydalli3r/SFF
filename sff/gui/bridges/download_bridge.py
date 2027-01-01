@@ -405,7 +405,94 @@ def _bridge_run_local_import(bridge, app_id, lua_path, manifest_folder=''):
             _emit("Error: Could not resolve depot manifests (see log)")
             return False
 
-        _emit("Added to library — Steam will download the files")
+        # Steam can silently finish the pending update at 0 B for apps it
+        # cannot properly license/download (e.g. SLSsteam AdditionalApps).
+        # Wait briefly for real Steam progress, then download natively.
+        _manifest_map = (dl_result or {}).get("manifests") or {}
+        if _manifest_map and sys.platform.startswith("linux"):
+            try:
+                from sff.core.storage.vdf import (
+                    resolve_existing_installdir as _resolve_installdir,
+                )
+                from sff.downloads.post_add import (
+                    wait_for_steam_download,
+                    download_pending_depots,
+                    finalize_downloaded_acf,
+                )
+                _install_dir = (
+                    (dl_result or {}).get("installdir")
+                    or _resolve_installdir(dest, actual_app_id, _gn)
+                )
+                _emit("Waiting for Steam to start the download…")
+                _steam_downloaded = wait_for_steam_download(
+                    steam_path,
+                    dest,
+                    actual_app_id,
+                    _install_dir,
+                )
+                if not _steam_downloaded:
+                    _emit(
+                        "Steam did not start the download — downloading via SteaMidra…"
+                    )
+                    _depots_for_dl = {
+                        str(dp.depot_id): str(dp.decryption_key)
+                        for dp in (parsed.depots or [])
+                        if getattr(dp, "decryption_key", "")
+                        and str(dp.depot_id) in _manifest_map
+                    }
+
+                    def _local_fallback_progress(frac):
+                        try:
+                            pct = int(max(0.0, min(1.0, float(frac))) * 100)
+                            _emit(f"Downloading game files… {pct}%")
+                        except Exception:
+                            pass
+
+                    _fallback_ok, _fallback_size = download_pending_depots(
+                        actual_app_id,
+                        _depots_for_dl,
+                        _manifest_map,
+                        dest,
+                        steam_path,
+                        _install_dir,
+                        print_fn=lambda msg: logger.info("[depots] %s", str(msg).strip()),
+                        progress_cb=_local_fallback_progress,
+                    )
+                    if _fallback_ok:
+                        finalize_downloaded_acf(
+                            acf,
+                            parsed,
+                            _manifest_map,
+                            dest,
+                            _fallback_size,
+                            (dl_result or {}).get("game_name") or _gn,
+                            app_info=app_info,
+                        )
+                        _emit("Download complete — ready to play")
+                    else:
+                        try:
+                            acf.write_acf(
+                                parsed,
+                                manifest_override=_manifest_map,
+                                buildid="0",
+                                size_on_disk=0,
+                                depot_sizes=(dl_result or {}).get("depot_sizes") or None,
+                                state_flags="2",
+                                pending_download=True,
+                                game_name=(dl_result or {}).get("game_name") or _gn or None,
+                            )
+                        except Exception:
+                            pass
+                        _emit("Error: Could not download game files (see log)")
+                        return False
+                else:
+                    _emit("Added to library — Steam will download the files")
+            except Exception as _fallback_exc:
+                logger.exception("Local import download fallback failed: %s", _fallback_exc)
+                _emit(f"Error: {_fallback_exc}")
+                return False
+        else:
+            _emit("Added to library — Steam will download the files")
         return True
     except Exception as exc:
         logger.exception("Local import failed: %s", exc)
@@ -2657,6 +2744,93 @@ def _bridge_import_local_lua(bridge, app_id, lua_path, manifest_folder=''):
                     return (False, f"SLSsteam registration failed: {_sls_err}")
             if dl_result is not None and not dl_result.get("ok"):
                 return (False, "Could not resolve depot manifests (see log)")
+
+            # Same 0 B safety net as the other local import path: if Steam
+            # does not actually start downloading the pending depot update,
+            # finish the download natively and write the installed ACF.
+            _manifest_map = (dl_result or {}).get("manifests") or {}
+            if _manifest_map and sys.platform.startswith("linux"):
+                try:
+                    from sff.core.storage.vdf import (
+                        resolve_existing_installdir as _resolve_installdir,
+                    )
+                    from sff.downloads.post_add import (
+                        wait_for_steam_download,
+                        download_pending_depots,
+                        finalize_downloaded_acf,
+                    )
+                    _install_dir = (
+                        (dl_result or {}).get("installdir")
+                        or _resolve_installdir(dest, actual_app_id, _game_name)
+                    )
+                    _emit_quick_progress(bridge, {
+                        "app_id": app_id,
+                        "status": "Waiting for Steam to start the download…",
+                    })
+                    _steam_downloaded = wait_for_steam_download(
+                        steam_path, dest, actual_app_id, _install_dir
+                    )
+                    if not _steam_downloaded:
+                        _emit_quick_progress(bridge, {
+                            "app_id": app_id,
+                            "status": "Steam did not start the download — downloading via SteaMidra…",
+                        })
+                        _depots_for_dl = {
+                            str(dp.depot_id): str(dp.decryption_key)
+                            for dp in (parsed.depots or [])
+                            if getattr(dp, "decryption_key", "")
+                            and str(dp.depot_id) in _manifest_map
+                        }
+
+                        def _fallback_progress(frac):
+                            try:
+                                pct = int(max(0.0, min(1.0, float(frac))) * 100)
+                                _emit_quick_progress(bridge, {
+                                    "app_id": app_id,
+                                    "status": f"Downloading game files… {pct}%",
+                                })
+                            except Exception:
+                                pass
+
+                        _fallback_ok, _fallback_size = download_pending_depots(
+                            actual_app_id,
+                            _depots_for_dl,
+                            _manifest_map,
+                            dest,
+                            steam_path,
+                            _install_dir,
+                            print_fn=lambda msg: logger.info("[depots] %s", str(msg).strip()),
+                            progress_cb=_fallback_progress,
+                        )
+                        if _fallback_ok:
+                            finalize_downloaded_acf(
+                                acf,
+                                parsed,
+                                _manifest_map,
+                                dest,
+                                _fallback_size,
+                                (dl_result or {}).get("game_name") or _game_name,
+                                app_info=app_info,
+                            )
+                            return (True, "Download complete — ready to play")
+                        try:
+                            acf.write_acf(
+                                parsed,
+                                manifest_override=_manifest_map,
+                                buildid="0",
+                                size_on_disk=0,
+                                depot_sizes=(dl_result or {}).get("depot_sizes") or None,
+                                state_flags="2",
+                                pending_download=True,
+                                game_name=(dl_result or {}).get("game_name") or _game_name or None,
+                            )
+                        except Exception:
+                            pass
+                        return (False, "Could not download game files (see log)")
+                except Exception as _fallback_exc:
+                    logger.exception("import_local_lua download fallback failed: %s", _fallback_exc)
+                    return (False, str(_fallback_exc))
+
             return (True, "Lua imported — depots ready, Steam will download the files")
         except Exception as exc:
             logger.exception("import_local_lua failed: %s", exc)

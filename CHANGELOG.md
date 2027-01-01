@@ -1,3 +1,11 @@
+## 2.8.11
+
+### Fixed / Improved
+
+* **No more 0 B stuck installs (e.g. JOHN GLEEP)** — depot-only adds now wait briefly for Steam to show real download progress. If Steam does not download anything (for example SLSsteam AdditionalApps where Steam marks the install fully installed at 0 B because it cannot request the manifests), SteaMidra automatically downloads the prepared depots with its native CDN downloader and writes the completed ACF with the real installed size. This safety net covers store-page adds, local Lua/archive imports, and bulk imports.
+* **Base game ACFs no longer pick up DLC/demo depots** — depot selection now keeps only depots that belong to the base app itself, so a demo/soundtrack DLC depot can no longer be written into the game's `InstalledDepots` and confuse Steam's update plan.
+* **Clearer add status** — add tasks now report whether Steam started the download or SteaMidra is downloading the files itself, instead of claiming the depots are ready while the game remains empty.
+
 ## 2.8.10
 
 ### Fixed
