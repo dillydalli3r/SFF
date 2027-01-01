@@ -159,11 +159,11 @@ STORE_PAGE_JS = r"""
     st.id = 'steamidra-store-style';
     st.textContent =
       '.steamidra-add-wrap{display:inline-flex;flex-direction:column;align-items:flex-start;' +
-      'vertical-align:top;margin-left:0!important;margin-right:0!important;width:auto;height:32px;line-height:32px;text-align:left;' +
+      'vertical-align:top;margin-left:2px!important;margin-right:0!important;width:auto;height:32px;line-height:32px;text-align:left;' +
       'position:relative;z-index:2;}' +
-      '.btn_addtocart:has(> .steamidra-add-wrap){gap:0!important;column-gap:0!important;}' +
-      '.btn_addtocart:has(> .steamidra-add-wrap)>a{margin-right:0!important;}' +
-      '.btn_addtocart:has(> .steamidra-add-wrap)>.steamidra-add-wrap{margin-left:0!important;}' +
+      '.btn_addtocart:has(> .steamidra-add-wrap){gap:0!important;column-gap:0!important;font-size:0!important;}' +
+      '.btn_addtocart:has(> .steamidra-add-wrap)>a{margin-right:0!important;font-size:15px!important;}' +
+      '.btn_addtocart:has(> .steamidra-add-wrap)>.steamidra-add-wrap{margin-left:2px!important;font-size:15px!important;}' +
       '.steamidra-add-btn{display:inline-flex!important;align-items:center;justify-content:center;' +
       'white-space:nowrap;cursor:pointer;user-select:none;text-decoration:none!important;' +
       'height:32px!important;min-height:32px!important;line-height:32px!important;padding:0!important;' +
@@ -334,6 +334,12 @@ STORE_PAGE_JS = r"""
     sub.textContent = 'Checking providers…';
     wrap.appendChild(btn);
     wrap.appendChild(sub);
+    // Drop trailing whitespace text inside .btn_addtocart so the gap matches
+    // the 2px gap Steam uses between adjacent standalone buttons.
+    while (cart.lastChild && cart.lastChild.nodeType === 3 &&
+           !String(cart.lastChild.textContent || '').trim()) {
+      cart.removeChild(cart.lastChild);
+    }
     cart.appendChild(wrap);
     rootEl = wrap;
     buttonEl = btn;

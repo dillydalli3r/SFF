@@ -1,3 +1,9 @@
+## 2.8.12
+
+### Fixed
+
+* **Store-page button spacing now matches Steam's buttons** — the injected “Add Via SteaMidra” button now sits 2px from the Add to Cart button, matching the exact gap Steam uses between the adjacent Download / Add to Library buttons below it (and removed the stray whitespace gap).
+
 ## 2.8.11
 
 ### Fixed / Improved
